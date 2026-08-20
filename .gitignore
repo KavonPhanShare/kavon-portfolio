@@ -1,0 +1,40 @@
+# Dependencies
+node_modules/
+.pnp/
+.pnp.*
+
+# Next.js Build
+.next/
+out/
+build/
+*.tsbuildinfo
+
+# Python Cache & Virtual Envs
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+ENV/
+
+# Database & Storage
+*.db
+*.sqlite
+*.sqlite3
+
+# Environment & Secrets
+.env
+.env*.local
+*.pem
+*.key
+keys.json
+
+# Proxy Data & Certificates
+/nginx/data/
+/nginx/letsencrypt/
+/proxy/data/
+/proxy/letsencrypt/
+
+# OS Junk
+.DS_Store
+Thumbs.db

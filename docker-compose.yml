@@ -1,0 +1,77 @@
+services:
+  # --- TUNNEL (The Front Door) ---
+  ngrok:
+    image: ngrok/ngrok:latest
+    container_name: ngrok
+    restart: always
+    environment:
+      - NGROK_AUTHTOKEN=36uVZJ4nJ8I90UqFtfXiHRnDMmv_eEo2gaShjWxq5XH9YMeo
+    command: ["http", "nginx-proxy:80"] 
+    networks:
+      - portfolio-network
+    depends_on:
+      - nginx-proxy
+
+  # --- PROXY MANAGER (The Receptionist) ---
+  nginx-proxy:
+    image: 'jc21/nginx-proxy-manager:latest'
+    container_name: nginx-proxy
+    restart: unless-stopped
+    ports:
+      - '80:80'
+      - '81:81'
+      - '443:443'
+    volumes:
+      - ./nginx/data:/data
+      - ./nginx/letsencrypt:/etc/letsencrypt
+    networks:
+      - portfolio-network
+
+
+  # --- PORTAINER (Docker Management UI) ---
+  portainer:
+    image: portainer/portainer-ce:latest
+    container_name: portainer
+    restart: always
+    ports:
+      - "9000:9000"
+      - "9443:9443"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer_data:/data
+    networks:
+      - portfolio-network
+
+  # --- FRONTEND (The UI) ---
+  kavon-web:
+    build:
+      context: ./kavon-frontend
+      dockerfile: Dockerfile.dev
+    container_name: kavon-web
+    restart: always
+    volumes:
+      - ./kavon-frontend:/app
+      - /app/node_modules
+    networks:
+      - portfolio-network
+
+  # --- BACKEND API (The Brain) ---
+  kavon-api:
+    build:
+      context: ./kavon-api
+      dockerfile: Dockerfile
+    container_name: kavon-api
+    restart: always
+    ports:
+      - "8100:8100"
+    volumes:
+      - ./kavon-api:/app
+    networks:
+      - portfolio-network
+
+networks:
+  portfolio-network:
+    driver: bridge
+
+volumes:
+  portainer_data:

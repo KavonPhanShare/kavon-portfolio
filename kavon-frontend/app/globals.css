@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+/* 1. Scoped Variables for Isolation */
+@layer base {
+  :root {
+    /* Day Mode (Default) */
+    --budget-bg: #ffffff;
+    --budget-card: #f8fafc;
+    --budget-text: #0f172a;
+    --budget-border: #e2e8f0;
+    --budget-radial-1: rgba(30, 58, 138, 0.05);
+    --budget-radial-2: rgba(139, 92, 246, 0.05);
+  }
+
+  .dark-mode {
+    /* Night Mode (OLED) */
+    --budget-bg: #000000;
+    --budget-card: #0f172a;
+    --budget-text: #f8fafc;
+    --budget-border: #1e293b;
+    --budget-radial-1: rgba(30, 58, 138, 0.2);
+    --budget-radial-2: rgba(139, 92, 246, 0.15);
+  }
+}
+
+/* 2. Global Body setup that respects the variables */
+body {
+  background-color: var(--budget-bg);
+  color: var(--budget-text);
+  min-height: 100vh;
+  font-family: ui-sans-serif, system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  transition: background-color 0.3s ease, color 0.3s ease;
+  
+  /* Your modern radial background updated to use variables */
+  background-image: 
+    radial-gradient(at 0% 0%, var(--budget-radial-1) 0px, transparent 50%),
+    radial-gradient(at 100% 100%, var(--budget-radial-2) 0px, transparent 50%);
+}
+
+/* 3. Keep your custom scrollbar */
+::-webkit-scrollbar {
+  width: 8px;
+}
+::-webkit-scrollbar-track {
+  background: var(--budget-bg);
+}
+::-webkit-scrollbar-thumb {
+  background: var(--budget-border);
+  border-radius: 10px;
+}
+
+/* 4. ATS & Print Optimization Styles */
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    font-family: Arial, Helvetica, sans-serif !important;
+  }
+  .no-print {
+    display: none !important;
+  }
+  .print-only {
+    display: block !important;
+  }
+  .print-shadow-none {
+    box-shadow: none !important;
+    border: none !important;
+  }
+  .print-break-inside-avoid {
+    break-inside: avoid;
+  }
+}
