@@ -16,7 +16,11 @@ import {
   AlertTriangle,
   Zap,
   Globe,
-  Radio
+  Radio,
+  Wifi,
+  Network,
+  ArrowDownRight,
+  ArrowUpRight
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -43,6 +47,33 @@ interface SystemMetrics {
   uptime_seconds: number;
   os: string;
   architecture: string;
+}
+
+interface NetworkInterface {
+  interface: string;
+  ip: string;
+  bytes_sent_mb: number;
+  bytes_recv_mb: number;
+  packets_sent: number;
+  packets_recv: number;
+  errors: number;
+  drops: number;
+}
+
+interface ExternalProbe {
+  name: string;
+  target: string;
+  status: string;
+  latency_ms: number;
+}
+
+interface NetworkData {
+  total_bytes_sent_mb: number;
+  total_bytes_recv_mb: number;
+  total_packets_sent: number;
+  total_packets_recv: number;
+  interfaces: NetworkInterface[];
+  external_probes: ExternalProbe[];
 }
 
 interface ContainerInfo {
@@ -76,6 +107,7 @@ const getApiBaseUrl = () => {
 
 export default function MonitorPage() {
   const [system, setSystem] = useState<SystemMetrics | null>(null);
+  const [network, setNetwork] = useState<NetworkData | null>(null);
   const [containers, setContainers] = useState<ContainerInfo[]>([]);
   const [services, setServices] = useState<ServiceHealth[]>([]);
   const [history, setHistory] = useState<HistoryPoint[]>([]);
@@ -102,21 +134,27 @@ export default function MonitorPage() {
         const sysData: SystemMetrics = await sysRes.json();
         setSystem(sysData);
 
-        // Append to line chart history (keep last 15 points)
         setHistory(prev => {
           const updated = [...prev, { time: now, cpu: sysData.cpu_usage, ram: sysData.ram_percent }];
           return updated.slice(-15);
         });
       }
 
-      // 2. Fetch Containers
+      // 2. Fetch Network Metrics
+      const netRes = await fetch(`${getApiBaseUrl()}/api/monitor/network`);
+      if (netRes.ok) {
+        const netData: NetworkData = await netRes.json();
+        setNetwork(netData);
+      }
+
+      // 3. Fetch Containers
       const cRes = await fetch(`${getApiBaseUrl()}/api/monitor/containers`);
       if (cRes.ok) {
         const cData = await cRes.json();
         if (cData.containers) setContainers(cData.containers);
       }
 
-      // 3. Fetch Services Health
+      // 4. Fetch Services Health
       const sRes = await fetch(`${getApiBaseUrl()}/api/monitor/services`);
       if (sRes.ok) {
         const sData = await sRes.json();
@@ -153,12 +191,12 @@ export default function MonitorPage() {
 
             <div>
               <div className="flex items-center gap-2">
-                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">Homelab Monitor</h1>
+                <h1 className="text-xl sm:text-2xl font-black text-white tracking-tight">Homelab & Network Monitor</h1>
                 <span className="px-2 py-0.5 text-[10px] font-mono font-bold bg-blue-500/10 border border-blue-500/30 text-blue-400 rounded-md uppercase">
                   {system?.architecture || 'ARM64'}
                 </span>
               </div>
-              <p className="text-xs text-slate-400 mt-0.5">Real-time Raspberry Pi hardware, Docker containers & network health.</p>
+              <p className="text-xs text-slate-400 mt-0.5">Real-time Raspberry Pi hardware, Network IO, Docker matrix & service health.</p>
             </div>
           </div>
 
@@ -241,36 +279,36 @@ export default function MonitorPage() {
             </div>
           </div>
 
-          {/* CPU TEMPERATURE */}
+          {/* NETWORK TRAFFIC */}
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-3">
             <div className="flex justify-between items-center text-slate-400 text-xs font-semibold uppercase tracking-wider">
-              <span>CPU Temp</span>
-              <Thermometer className="w-4 h-4 text-amber-400" />
+              <span>Net Bandwidth</span>
+              <Wifi className="w-4 h-4 text-emerald-400" />
             </div>
-            <div className="flex items-baseline justify-between">
-              <span className="text-3xl font-black text-white font-mono">{system ? `${system.cpu_temp_c}°C` : '--'}</span>
-              <span className="text-[10px] text-emerald-400 font-mono">Thermal OK</span>
+            <div className="space-y-1 font-mono">
+              <div className="flex items-center justify-between text-xs text-emerald-400 font-bold">
+                <span className="flex items-center gap-1"><ArrowDownRight className="w-3.5 h-3.5" /> Rx:</span>
+                <span>{network ? `${network.total_bytes_recv_mb} MB` : '--'}</span>
+              </div>
+              <div className="flex items-center justify-between text-xs text-blue-400 font-bold">
+                <span className="flex items-center gap-1"><ArrowUpRight className="w-3.5 h-3.5" /> Tx:</span>
+                <span>{network ? `${network.total_bytes_sent_mb} MB` : '--'}</span>
+              </div>
             </div>
-            <div className="w-full bg-slate-800 h-2 rounded-full overflow-hidden">
-              <div
-                className="bg-amber-500 h-full transition-all duration-500"
-                style={{ width: `${Math.min((system?.cpu_temp_c || 40) * 1.2, 100)}%` }}
-              />
-            </div>
+            <p className="text-[10px] font-mono text-slate-500">{network?.interfaces.length || 0} active interfaces</p>
           </div>
 
-          {/* SYSTEM UPTIME */}
+          {/* CPU TEMPERATURE & UPTIME */}
           <div className="bg-slate-900/90 border border-slate-800 rounded-2xl p-5 shadow-lg space-y-3">
             <div className="flex justify-between items-center text-slate-400 text-xs font-semibold uppercase tracking-wider">
-              <span>System Uptime</span>
-              <Clock className="w-4 h-4 text-emerald-400" />
+              <span>Temp & Uptime</span>
+              <Thermometer className="w-4 h-4 text-amber-400" />
             </div>
-            <div className="flex items-baseline justify-between">
-              <span className="text-xl sm:text-2xl font-black text-white font-mono">
-                {system ? formatUptime(system.uptime_seconds) : '--'}
-              </span>
+            <div className="flex items-baseline justify-between font-mono">
+              <span className="text-xl font-black text-amber-400">{system ? `${system.cpu_temp_c}°C` : '--'}</span>
+              <span className="text-xs font-bold text-white">{system ? formatUptime(system.uptime_seconds) : '--'}</span>
             </div>
-            <p className="text-[10px] font-mono text-slate-400">OS: {system?.os || 'Linux'}</p>
+            <p className="text-[10px] font-mono text-slate-500">Thermal status nominal</p>
           </div>
         </section>
 
@@ -291,7 +329,7 @@ export default function MonitorPage() {
             </div>
           </div>
 
-          <div className="h-64 w-full pt-2">
+          <div className="h-60 w-full pt-2">
             {history.length < 2 ? (
               <div className="h-full flex items-center justify-center text-xs text-slate-500">
                 Gathering telemetry data...
@@ -314,83 +352,47 @@ export default function MonitorPage() {
           </div>
         </section>
 
-        {/* --- SERVICES & DOCKER MATRIX GRID --- */}
+        {/* --- NETWORK INTERFACES & EXTERNAL PROBES GRID --- */}
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
           
-          {/* HOMELAB SERVICES HEALTH CHECK */}
-          <section className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-              <Globe className="w-4 h-4 text-emerald-400" />
-              <h2 className="text-sm font-bold text-white uppercase tracking-wider">Service Health & Latency</h2>
-            </div>
-
-            <div className="space-y-3">
-              {services.map((svc, idx) => (
-                <div key={idx} className="p-3 bg-slate-950 border border-slate-800/80 rounded-xl flex items-center justify-between">
-                  <div>
-                    <h3 className="text-xs font-bold text-white">{svc.name}</h3>
-                    <p className="text-[10px] font-mono text-slate-500 truncate max-w-[180px]">{svc.url}</p>
-                  </div>
-
-                  <div className="text-right flex items-center gap-2">
-                    <span className="text-xs font-mono text-slate-400">{svc.latency_ms}ms</span>
-                    <span className={`px-2 py-0.5 text-[10px] font-semibold rounded-md uppercase ${
-                      svc.status === 'online'
-                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                        : 'bg-red-500/10 text-red-400 border border-red-500/30'
-                    }`}>
-                      {svc.status}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </section>
-
-          {/* DOCKER CONTAINER MATRIX */}
+          {/* NETWORK INTERFACES MATRIX */}
           <section className="lg:col-span-2 bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
             <div className="flex justify-between items-center border-b border-slate-800 pb-3">
               <div className="flex items-center gap-2">
-                <Box className="w-4 h-4 text-blue-400" />
+                <Network className="w-4 h-4 text-emerald-400" />
                 <h2 className="text-sm font-bold text-white uppercase tracking-wider">
-                  Docker Containers ({containers.length})
+                  Network Interfaces ({network?.interfaces.length || 0})
                 </h2>
               </div>
-              <span className="text-[10px] font-mono text-slate-500 uppercase">Socket: /var/run/docker.sock</span>
+              <span className="text-[10px] font-mono text-slate-500 uppercase">Host Network IO</span>
             </div>
 
             <div className="overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead>
                   <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] font-mono">
-                    <th className="pb-2.5">Name</th>
-                    <th className="pb-2.5">State</th>
-                    <th className="pb-2.5">Image</th>
-                    <th className="pb-2.5">Ports</th>
+                    <th className="pb-2.5">Interface</th>
+                    <th className="pb-2.5">IP Address</th>
+                    <th className="pb-2.5">Received (Rx)</th>
+                    <th className="pb-2.5">Sent (Tx)</th>
+                    <th className="pb-2.5">Packets</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800/60 font-mono">
-                  {containers.length === 0 ? (
+                  {!network || network.interfaces.length === 0 ? (
                     <tr>
-                      <td colSpan={4} className="py-4 text-center text-slate-500 font-sans">
-                        No containers returned or socket initializing...
+                      <td colSpan={5} className="py-4 text-center text-slate-500 font-sans">
+                        No network interfaces detected...
                       </td>
                     </tr>
                   ) : (
-                    containers.map(c => (
-                      <tr key={c.id} className="hover:bg-slate-800/30 transition-colors">
-                        <td className="py-3 font-bold text-white">{c.name}</td>
-                        <td className="py-3">
-                          <span className={`px-2 py-0.5 text-[10px] font-bold rounded-md uppercase ${
-                            c.state === 'running'
-                              ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
-                              : 'bg-amber-500/10 text-amber-400 border border-amber-500/30'
-                          }`}>
-                            {c.state}
-                          </span>
-                        </td>
-                        <td className="py-3 text-slate-400 text-[11px] truncate max-w-[160px]">{c.image}</td>
-                        <td className="py-3 text-slate-400 text-[11px]">{c.ports}</td>
+                    network.interfaces.map((iface, idx) => (
+                      <tr key={idx} className="hover:bg-slate-800/30 transition-colors">
+                        <td className="py-3 font-bold text-emerald-400">{iface.interface}</td>
+                        <td className="py-3 text-slate-300 text-[11px]">{iface.ip}</td>
+                        <td className="py-3 text-slate-400 text-[11px]">{iface.bytes_recv_mb} MB</td>
+                        <td className="py-3 text-slate-400 text-[11px]">{iface.bytes_sent_mb} MB</td>
+                        <td className="py-3 text-slate-500 text-[11px]">{iface.packets_recv.toLocaleString()} pkts</td>
                       </tr>
                     ))
                   )}
@@ -399,7 +401,102 @@ export default function MonitorPage() {
             </div>
           </section>
 
+          {/* EXTERNAL PROBES & SERVICE HEALTH */}
+          <section className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
+              <Globe className="w-4 h-4 text-cyan-400" />
+              <h2 className="text-sm font-bold text-white uppercase tracking-wider">External Connectivity & DNS</h2>
+            </div>
+
+            <div className="space-y-3">
+              {network?.external_probes.map((probe, idx) => (
+                <div key={idx} className="p-3 bg-slate-950 border border-slate-800/80 rounded-xl flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xs font-bold text-white">{probe.name}</h3>
+                    <p className="text-[10px] font-mono text-slate-500">{probe.target}:53</p>
+                  </div>
+
+                  <div className="text-right flex items-center gap-2">
+                    <span className="text-xs font-mono text-slate-400">{probe.latency_ms}ms</span>
+                    <span className={`px-2 py-0.5 text-[10px] font-semibold rounded-md uppercase ${
+                      probe.status === 'online'
+                        ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                        : 'bg-red-500/10 text-red-400 border border-red-500/30'
+                    }`}>
+                      {probe.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+
+              <div className="pt-2 border-t border-slate-800">
+                <h3 className="text-xs font-bold text-slate-400 uppercase tracking-wider mb-2">Homelab Services</h3>
+                <div className="space-y-2">
+                  {services.map((svc, idx) => (
+                    <div key={idx} className="p-2.5 bg-slate-950 border border-slate-800/60 rounded-lg flex items-center justify-between text-xs font-mono">
+                      <span className="text-slate-300">{svc.name}</span>
+                      <span className="text-emerald-400 font-bold">{svc.latency_ms}ms</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </section>
+
         </div>
+
+        {/* --- DOCKER CONTAINER MATRIX --- */}
+        <section className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 shadow-xl space-y-4">
+          <div className="flex justify-between items-center border-b border-slate-800 pb-3">
+            <div className="flex items-center gap-2">
+              <Box className="w-4 h-4 text-blue-400" />
+              <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+                Docker Containers Matrix ({containers.length})
+              </h2>
+            </div>
+            <span className="text-[10px] font-mono text-slate-500 uppercase">Socket: /var/run/docker.sock</span>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead>
+                <tr className="border-b border-slate-800 text-slate-400 uppercase text-[10px] font-mono">
+                  <th className="pb-2.5">Name</th>
+                  <th className="pb-2.5">State</th>
+                  <th className="pb-2.5">Image</th>
+                  <th className="pb-2.5">Ports</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-800/60 font-mono">
+                {containers.length === 0 ? (
+                  <tr>
+                    <td colSpan={4} className="py-4 text-center text-slate-500 font-sans">
+                      No containers returned or socket initializing...
+                    </td>
+                  </tr>
+                ) : (
+                  containers.map(c => (
+                    <tr key={c.id} className="hover:bg-slate-800/30 transition-colors">
+                      <td className="py-3 font-bold text-white">{c.name}</td>
+                      <td className="py-3">
+                        <span className={`px-2 py-0.5 text-[10px] font-bold rounded-md uppercase ${
+                          c.state === 'running'
+                            ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/30'
+                            : 'bg-amber-500/10 text-amber-400 border border-amber-500/30'
+                        }`}>
+                          {c.state}
+                        </span>
+                      </td>
+                      <td className="py-3 text-slate-400 text-[11px] truncate max-w-[180px]">{c.image}</td>
+                      <td className="py-3 text-slate-400 text-[11px]">{c.ports}</td>
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
       </div>
     </div>
   );

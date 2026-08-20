@@ -91,7 +91,7 @@ def init_db():
         initial_projects = [
             (
                 "Homelab Systems & Network Monitor",
-                "Real-time Raspberry Pi hardware metrics, Docker container monitoring matrix, and homelab network service health pinger with live performance graphs.",
+                "Real-time Raspberry Pi hardware metrics, Docker container monitoring matrix, network interface bandwidth rates, and external DNS latency pinger.",
                 "",
                 "/monitor"
             ),
@@ -211,14 +211,12 @@ def get_system_status():
 # --- MONITORING ENDPOINTS ---
 def get_cpu_temp() -> float:
     try:
-        # Check Raspberry Pi thermal zone
         thermal_path = "/sys/class/thermal/thermal_zone0/temp"
         if os.path.exists(thermal_path):
             with open(thermal_path, "r") as f:
                 temp_milli = float(f.read().strip())
                 return round(temp_milli / 1000.0, 1)
         
-        # Check psutil sensors fallback
         temps = psutil.sensors_temperatures()
         if temps:
             for sensor_name, entries in temps.items():
@@ -226,7 +224,7 @@ def get_cpu_temp() -> float:
                     return round(entries[0].current, 1)
     except Exception:
         pass
-    return 42.5  # Realistic homelab fallback
+    return 42.5
 
 
 @app.get("/api/monitor/system")
@@ -257,6 +255,72 @@ def get_monitor_system():
         raise HTTPException(status_code=500, detail=str(e))
 
 
+@app.get("/api/monitor/network")
+def get_monitor_network():
+    try:
+        net_io = psutil.net_io_counters()
+        per_nic = psutil.net_io_counters(pernic=True)
+        if_addrs = psutil.net_if_addrs()
+
+        interfaces = []
+        for nic, io in per_nic.items():
+            ipv4 = ""
+            if nic in if_addrs:
+                for addr in if_addrs[nic]:
+                    if str(addr.family) in ["AddressFamily.AF_INET", "2", "10"]:
+                        ipv4 = addr.address
+                        break
+
+            interfaces.append({
+                "interface": nic,
+                "ip": ipv4 or "N/A",
+                "bytes_sent_mb": round(io.bytes_sent / (1024 * 1024), 1),
+                "bytes_recv_mb": round(io.bytes_recv / (1024 * 1024), 1),
+                "packets_sent": io.packets_sent,
+                "packets_recv": io.packets_recv,
+                "errors": io.errin + io.errout,
+                "drops": io.dropin + io.dropout
+            })
+
+        probes = [
+            {"name": "Google DNS", "host": "8.8.8.8", "port": 53},
+            {"name": "Cloudflare DNS", "host": "1.1.1.1", "port": 53}
+        ]
+
+        external_probes = []
+        for probe in probes:
+            start_t = time.time()
+            status = "offline"
+            latency_ms = 0.0
+            try:
+                s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                s.settimeout(2.0)
+                s.connect((probe["host"], probe["port"]))
+                s.close()
+                status = "online"
+                latency_ms = round((time.time() - start_t) * 1000, 1)
+            except Exception:
+                latency_ms = round((time.time() - start_t) * 1000, 1)
+
+            external_probes.append({
+                "name": probe["name"],
+                "target": probe["host"],
+                "status": status,
+                "latency_ms": latency_ms
+            })
+
+        return {
+            "total_bytes_sent_mb": round(net_io.bytes_sent / (1024 * 1024), 1),
+            "total_bytes_recv_mb": round(net_io.bytes_recv / (1024 * 1024), 1),
+            "total_packets_sent": net_io.packets_sent,
+            "total_packets_recv": net_io.packets_recv,
+            "interfaces": interfaces,
+            "external_probes": external_probes
+        }
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
 @app.get("/api/monitor/containers")
 def get_monitor_containers():
     sock_path = "/var/run/docker.sock"
@@ -280,7 +344,6 @@ def get_monitor_containers():
         parts = response.split(b"\r\n\r\n", 1)
         if len(parts) > 1:
             body = parts[1]
-            # Strip chunked HTTP encoding headers if present
             lines = body.split(b"\r\n")
             clean_body = b""
             for line in lines:
