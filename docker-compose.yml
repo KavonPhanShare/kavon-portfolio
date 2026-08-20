@@ -66,6 +66,7 @@ services:
       - "8100:8100"
     volumes:
       - ./kavon-api:/app
+      - /var/run/docker.sock:/var/run/docker.sock
     networks:
       - portfolio-network
 
