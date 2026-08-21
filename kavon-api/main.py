@@ -75,6 +75,40 @@ def init_db():
             created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
         )
     """)
+
+    # 3. Finance Settings Table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS finance_settings (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            currency TEXT DEFAULT '$',
+            monthly_salary_baseline REAL DEFAULT 4500.0,
+            savings_goal REAL DEFAULT 15000.0,
+            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
+
+    # 4. Finance Budgets Table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS finance_budgets (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            category TEXT UNIQUE NOT NULL,
+            allocated_amount REAL NOT NULL
+        )
+    """)
+
+    # 5. Finance Transactions Table
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS finance_transactions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            type TEXT NOT NULL,
+            title TEXT NOT NULL,
+            amount REAL NOT NULL,
+            category TEXT NOT NULL,
+            date TEXT NOT NULL,
+            notes TEXT DEFAULT '',
+            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+        )
+    """)
     conn.commit()
 
     # Seed admin user if not present
@@ -84,11 +118,56 @@ def init_db():
         cursor.execute("INSERT INTO users (username, password_hash) VALUES (?, ?)", ("admin", admin_hash))
         conn.commit()
 
+    # Seed default finance settings if empty
+    cursor.execute("SELECT COUNT(*) FROM finance_settings")
+    if cursor.fetchone()[0] == 0:
+        cursor.execute(
+            "INSERT INTO finance_settings (currency, monthly_salary_baseline, savings_goal) VALUES (?, ?, ?)",
+            ("$", 4500.0, 15000.0)
+        )
+        conn.commit()
+
+    # Seed default category budgets if empty
+    cursor.execute("SELECT COUNT(*) FROM finance_budgets")
+    if cursor.fetchone()[0] == 0:
+        default_budgets = [
+            ("Housing & Rent", 1200.0),
+            ("Food & Groceries", 600.0),
+            ("Utilities & Internet", 300.0),
+            ("Transportation", 250.0),
+            ("Tech & Software", 200.0),
+            ("Entertainment & Leisure", 250.0)
+        ]
+        cursor.executemany("INSERT INTO finance_budgets (category, allocated_amount) VALUES (?, ?)", default_budgets)
+        conn.commit()
+
+    # Seed initial transactions if empty
+    cursor.execute("SELECT COUNT(*) FROM finance_transactions")
+    if cursor.fetchone()[0] == 0:
+        default_tx = [
+            ("income", "Monthly Salary", 4500.0, "Salary", "2026-08-01", "Primary software engineering salary"),
+            ("expense", "Apartment Rent", 1200.0, "Housing & Rent", "2026-08-01", "Monthly rent payment"),
+            ("expense", "Grocery Restock", 240.0, "Food & Groceries", "2026-08-05", "Supermarket shopping"),
+            ("expense", "High-Speed Fiber Internet", 89.0, "Utilities & Internet", "2026-08-10", "ISP monthly bill"),
+            ("expense", "Homelab Server SSD Upgrade", 149.0, "Tech & Software", "2026-08-12", "NVMe SSD drive")
+        ]
+        cursor.executemany(
+            "INSERT INTO finance_transactions (type, title, amount, category, date, notes) VALUES (?, ?, ?, ?, ?, ?)",
+            default_tx
+        )
+        conn.commit()
+
     # Seed initial projects if table is empty
     cursor.execute("SELECT COUNT(*) FROM projects")
     count = cursor.fetchone()[0]
     if count == 0:
         initial_projects = [
+            (
+                "Financial Management Application",
+                "Personal financial dashboard for logging salary income, tracking purchase deductions, establishing category budget thresholds, and configuring target savings goals.",
+                "",
+                "/finance"
+            ),
             (
                 "Homelab Systems & Network Monitor",
                 "Real-time Raspberry Pi hardware metrics, Docker container monitoring matrix, network interface bandwidth rates, and external DNS latency pinger.",
@@ -163,6 +242,26 @@ class ProjectResponse(BaseModel):
     project_url: Optional[str] = ""
 
 
+class TransactionCreate(BaseModel):
+    type: str  # 'income' or 'expense'
+    title: str
+    amount: float
+    category: str
+    date: Optional[str] = ""
+    notes: Optional[str] = ""
+
+
+class BudgetCreate(BaseModel):
+    category: str
+    allocated_amount: float
+
+
+class SettingsUpdate(BaseModel):
+    currency: str
+    monthly_salary_baseline: float
+    savings_goal: float
+
+
 # Authentication Endpoint
 @app.post("/api/auth/login", response_model=LoginResponse)
 def login(credentials: LoginRequest):
@@ -206,6 +305,159 @@ def get_system_status():
             "os": "Linux",
             "error": str(e)
         }
+
+
+# --- FINANCIAL MANAGEMENT ENDPOINTS ---
+@app.get("/api/finance/settings")
+def get_finance_settings():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT currency, monthly_salary_baseline, savings_goal FROM finance_settings ORDER BY id DESC LIMIT 1")
+    row = cursor.fetchone()
+    conn.close()
+
+    if row:
+        return dict(row)
+    return {"currency": "$", "monthly_salary_baseline": 4500.0, "savings_goal": 15000.0}
+
+
+@app.post("/api/finance/settings")
+def update_finance_settings(settings: SettingsUpdate):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM finance_settings")
+    cursor.execute(
+        "INSERT INTO finance_settings (currency, monthly_salary_baseline, savings_goal) VALUES (?, ?, ?)",
+        (settings.currency, settings.monthly_salary_baseline, settings.savings_goal)
+    )
+    conn.commit()
+    conn.close()
+    return {"status": "success", "settings": settings}
+
+
+@app.get("/api/finance/summary")
+def get_finance_summary():
+    conn = get_db()
+    cursor = conn.cursor()
+    
+    # Settings
+    cursor.execute("SELECT currency, monthly_salary_baseline, savings_goal FROM finance_settings ORDER BY id DESC LIMIT 1")
+    st_row = cursor.fetchone()
+    settings = dict(st_row) if st_row else {"currency": "$", "monthly_salary_baseline": 4500.0, "savings_goal": 15000.0}
+
+    # Transactions Total
+    cursor.execute("SELECT type, SUM(amount) as total FROM finance_transactions GROUP BY type")
+    tx_totals = {row["type"]: row["total"] or 0.0 for row in cursor.fetchall()}
+    
+    total_income = tx_totals.get("income", 0.0)
+    total_expense = tx_totals.get("expense", 0.0)
+    net_balance = round(total_income - total_expense, 2)
+
+    # Category Spent breakdown
+    cursor.execute("SELECT category, SUM(amount) as spent FROM finance_transactions WHERE type = 'expense' GROUP BY category")
+    spent_by_category = {row["category"]: row["spent"] for row in cursor.fetchall()}
+
+    # Budgets Allocation
+    cursor.execute("SELECT category, allocated_amount FROM finance_budgets")
+    budgets_rows = cursor.fetchall()
+    conn.close()
+
+    budgets_breakdown = []
+    for b in budgets_rows:
+        cat = b["category"]
+        allocated = b["allocated_amount"]
+        spent = spent_by_category.get(cat, 0.0)
+        percentage = round((spent / allocated) * 100, 1) if allocated > 0 else 0.0
+        budgets_breakdown.append({
+            "category": cat,
+            "allocated": allocated,
+            "spent": spent,
+            "remaining": round(allocated - spent, 2),
+            "percentage": percentage
+        })
+
+    return {
+        "currency": settings["currency"],
+        "monthly_salary_baseline": settings["monthly_salary_baseline"],
+        "savings_goal": settings["savings_goal"],
+        "total_income": round(total_income, 2),
+        "total_expense": round(total_expense, 2),
+        "net_balance": net_balance,
+        "savings_progress_pct": round(min((net_balance / settings["savings_goal"]) * 100, 100), 1) if settings["savings_goal"] > 0 else 0.0,
+        "category_budgets": budgets_breakdown
+    }
+
+
+@app.get("/api/finance/transactions")
+def get_finance_transactions():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, type, title, amount, category, date, notes, created_at FROM finance_transactions ORDER BY date DESC, id DESC")
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/finance/transactions", status_code=201)
+def create_finance_transaction(tx: TransactionCreate):
+    conn = get_db()
+    cursor = conn.cursor()
+    tx_date = tx.date if tx.date else datetime.now().strftime("%Y-%m-%d")
+    cursor.execute(
+        "INSERT INTO finance_transactions (type, title, amount, category, date, notes) VALUES (?, ?, ?, ?, ?, ?)",
+        (tx.type, tx.title, tx.amount, tx.category, tx_date, tx.notes or "")
+    )
+    conn.commit()
+    new_id = cursor.lastrowid
+    conn.close()
+
+    try:
+        create_database_backup()
+    except Exception:
+        pass
+
+    return {"status": "success", "id": new_id}
+
+
+@app.delete("/api/finance/transactions/{tx_id}")
+def delete_finance_transaction(tx_id: int):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("DELETE FROM finance_transactions WHERE id = ?", (tx_id,))
+    conn.commit()
+    conn.close()
+
+    try:
+        create_database_backup()
+    except Exception:
+        pass
+
+    return {"status": "success", "id": tx_id}
+
+
+@app.get("/api/finance/budgets")
+def get_finance_budgets():
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id, category, allocated_amount FROM finance_budgets ORDER BY id ASC")
+    rows = cursor.fetchall()
+    conn.close()
+    return [dict(r) for r in rows]
+
+
+@app.post("/api/finance/budgets")
+def create_or_update_budget(b: BudgetCreate):
+    conn = get_db()
+    cursor = conn.cursor()
+    cursor.execute("SELECT id FROM finance_budgets WHERE category = ?", (b.category,))
+    existing = cursor.fetchone()
+    if existing:
+        cursor.execute("UPDATE finance_budgets SET allocated_amount = ? WHERE category = ?", (b.allocated_amount, b.category))
+    else:
+        cursor.execute("INSERT INTO finance_budgets (category, allocated_amount) VALUES (?, ?)", (b.category, b.allocated_amount))
+    conn.commit()
+    conn.close()
+    return {"status": "success"}
 
 
 # --- MONITORING ENDPOINTS ---
