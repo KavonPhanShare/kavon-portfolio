@@ -2,3 +2,11 @@ fastapi==0.115.6
 uvicorn[standard]==0.34.0
 psutil==6.1.1
 pydantic==2.10.4
+python-multipart>=0.0.9
+psycopg2-binary>=2.9.9
+pymysql>=1.1.0
+pymssql>=2.2.8
+pymongo>=4.6.0
+paramiko>=3.4.0
+
+

@@ -1,3 +1,4 @@
 docker exec -it - execute commands in docker
 docker exec -it kavon-postgres psql -U kavon -d your_db_name - Database access
 ollama pull deepseek-r1:1.5b
+docker-compose up -d --build kavon-api

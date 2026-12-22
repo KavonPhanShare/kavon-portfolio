@@ -15,8 +15,7 @@ import {
   ExternalLink,
   Save,
   X,
-  LayoutDashboard,
-  FolderPlus
+  Database
 } from 'lucide-react';
 
 interface Project {
@@ -34,6 +33,30 @@ const getApiBaseUrl = () => {
   return 'http://kavon-api:8100';
 };
 
+const getCsrfToken = (): string => {
+  if (typeof document === 'undefined') return '';
+  const cookies = document.cookie.split('; ');
+  for (const name of ['__Host-kavon_csrf', 'kavon_csrf']) {
+    const match = cookies.find((c) => c.startsWith(`${name}=`));
+    if (match) return decodeURIComponent(match.split('=').slice(1).join('='));
+  }
+  return '';
+};
+
+const authFetch = (url: string, init: RequestInit = {}) => {
+  const method = (init.method || 'GET').toUpperCase();
+  const headers = new Headers(init.headers || {});
+  if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
+    const csrf = getCsrfToken();
+    if (csrf) headers.set('X-CSRF-Token', csrf);
+  }
+  return fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+};
+
 export default function AdminPage() {
   const [isAuthenticated, setIsAuthenticated] = useState(false);
   const [usernameInput, setUsernameInput] = useState('');
@@ -44,6 +67,7 @@ export default function AdminPage() {
   const [projects, setProjects] = useState<Project[]>([]);
   const [isLoadingProjects, setIsLoadingProjects] = useState(false);
   const [statusMessage, setStatusMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
   // Form state for creating a new project
   const [newProject, setNewProject] = useState({
@@ -57,11 +81,18 @@ export default function AdminPage() {
   const [editingProject, setEditingProject] = useState<Project | null>(null);
 
   useEffect(() => {
-    const token = localStorage.getItem('kavon_admin_token');
-    if (token) {
-      setIsAuthenticated(true);
-      fetchProjects();
-    }
+    const checkSession = async () => {
+      try {
+        const res = await authFetch(`${getApiBaseUrl()}/api/auth/me`);
+        if (res.ok) {
+          setIsAuthenticated(true);
+          fetchProjects();
+        }
+      } catch {
+        // Not authenticated
+      }
+    };
+    checkSession();
   }, []);
 
   const showStatus = (text: string, type: 'success' | 'error' = 'success') => {
@@ -90,7 +121,7 @@ export default function AdminPage() {
     setIsSubmittingLogin(true);
 
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/auth/login`, {
+      const res = await authFetch(`${getApiBaseUrl()}/api/auth/login`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ username: usernameInput, password: passwordInput })
@@ -99,7 +130,7 @@ export default function AdminPage() {
       const data = await res.json();
 
       if (res.ok && data.status === 'success') {
-        localStorage.setItem('kavon_admin_token', data.token);
+        setPasswordInput('');
         setIsAuthenticated(true);
         fetchProjects();
         showStatus('Logged in successfully!');
@@ -107,16 +138,22 @@ export default function AdminPage() {
         setLoginError(data.detail || 'Invalid username or password.');
       }
     } catch (err) {
-      setLoginError('Could not reach auth server at port 8100.');
+      setLoginError('Could not reach auth server.');
     } finally {
       setIsSubmittingLogin(false);
     }
   };
 
-  const handleLogout = () => {
-    localStorage.removeItem('kavon_admin_token');
+  const handleLogout = async () => {
+    try {
+      await authFetch(`${getApiBaseUrl()}/api/auth/logout`, { method: 'POST' });
+    } catch {
+      // Ignore network errors during logout
+    }
     setIsAuthenticated(false);
-    showStatus('Logged out cleanly.');
+    setProjects([]);
+    setEditingProject(null);
+    window.location.href = '/admin';
   };
 
   const handleCreateProject = async (e: React.FormEvent) => {
@@ -127,7 +164,7 @@ export default function AdminPage() {
     }
 
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/projects/`, {
+      const res = await authFetch(`${getApiBaseUrl()}/api/projects/`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newProject)
@@ -137,6 +174,9 @@ export default function AdminPage() {
         showStatus('Project created successfully!');
         setNewProject({ title: '', description: '', image_url: '', project_url: '' });
         fetchProjects();
+      } else if (res.status === 401 || res.status === 403) {
+        setIsAuthenticated(false);
+        showStatus('Session expired. Please sign in again.', 'error');
       } else {
         showStatus('Failed to create project.', 'error');
       }
@@ -150,7 +190,7 @@ export default function AdminPage() {
     if (!editingProject) return;
 
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/projects/${editingProject.id}`, {
+      const res = await authFetch(`${getApiBaseUrl()}/api/projects/${editingProject.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -165,6 +205,9 @@ export default function AdminPage() {
         showStatus('Project updated successfully!');
         setEditingProject(null);
         fetchProjects();
+      } else if (res.status === 401 || res.status === 403) {
+        setIsAuthenticated(false);
+        showStatus('Session expired. Please sign in again.', 'error');
       } else {
         showStatus('Failed to update project.', 'error');
       }
@@ -174,16 +217,18 @@ export default function AdminPage() {
   };
 
   const handleDeleteProject = async (id: number) => {
-    if (!confirm('Are you sure you want to delete this project?')) return;
-
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/projects/${id}`, {
+      const res = await authFetch(`${getApiBaseUrl()}/api/projects/${id}`, {
         method: 'DELETE'
       });
 
       if (res.ok) {
         showStatus('Project deleted.');
+        setConfirmDeleteId(null);
         fetchProjects();
+      } else if (res.status === 401 || res.status === 403) {
+        setIsAuthenticated(false);
+        showStatus('Session expired. Please sign in again.', 'error');
       } else {
         showStatus('Failed to delete project.', 'error');
       }
@@ -195,71 +240,87 @@ export default function AdminPage() {
   // --- UNAUTHENTICATED LOGIN SCREEN ---
   if (!isAuthenticated) {
     return (
-      <div className="min-h-screen bg-slate-900 flex items-center justify-center p-4 font-sans text-slate-100 selection:bg-blue-600 selection:text-white">
-        <div className="w-full max-w-md bg-slate-800 border border-slate-700 rounded-2xl shadow-2xl overflow-hidden p-8 space-y-6">
-          <div className="text-center space-y-2">
-            <div className="inline-flex items-center justify-center w-12 h-12 rounded-xl bg-blue-600/10 border border-blue-500/20 text-blue-400 mb-2">
-              <Lock className="w-6 h-6" />
-            </div>
-            <h1 className="text-2xl font-bold text-white tracking-tight">Portfolio Admin Login</h1>
-            <p className="text-xs text-slate-400">Sign in to manage projects displayed on your portfolio page.</p>
-          </div>
-
-          {loginError && (
-            <div className="p-3 bg-red-500/10 border border-red-500/30 rounded-lg flex items-center gap-2 text-xs text-red-400">
-              <AlertCircle className="w-4 h-4 shrink-0" />
-              <span>{loginError}</span>
-            </div>
-          )}
-
-          <form onSubmit={handleLogin} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                Username
-              </label>
-              <div className="relative">
-                <User className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-                <input
-                  type="text"
-                  required
-                  placeholder="admin"
-                  value={usernameInput}
-                  onChange={e => setUsernameInput(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-white placeholder:text-slate-500"
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-300 uppercase tracking-wider mb-1.5">
-                Password
-              </label>
-              <div className="relative">
-                <Lock className="w-4 h-4 absolute left-3 top-3 text-slate-400" />
-                <input
-                  type="password"
-                  required
-                  placeholder="••••••••"
-                  value={passwordInput}
-                  onChange={e => setPasswordInput(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-xs bg-slate-900 border border-slate-700 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-white placeholder:text-slate-500"
-                />
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={isSubmittingLogin}
-              className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 text-white text-xs font-bold rounded-lg transition-colors shadow-lg disabled:opacity-50"
-            >
-              {isSubmittingLogin ? 'Authenticating...' : 'Sign In'}
-            </button>
-          </form>
-
-          <div className="pt-4 border-t border-slate-700/60 text-center">
-            <Link href="/" className="inline-flex items-center gap-1 text-xs text-slate-400 hover:text-slate-200 transition-colors">
-              <ArrowLeft className="w-3.5 h-3.5" /> Back to Public Portfolio
+      <div className="min-h-screen bg-[#f8f9fa] flex flex-col">
+        <nav className="bg-[#212529] text-white border-b border-[#343a40]">
+          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
+            <Link href="/" className="text-base font-semibold text-white">
+              Kavon Campbell &middot; Admin
             </Link>
+            <Link href="/" className="text-sm text-white/80 hover:text-white inline-flex items-center gap-1.5">
+              <ArrowLeft className="w-4 h-4" /> Back to Portfolio
+            </Link>
+          </div>
+        </nav>
+
+        <div className="flex-1 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-[#dee2e6] rounded-md shadow-xs overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center gap-2">
+              <Lock className="w-4 h-4 text-[#0d6efd]" />
+              <h1 className="text-base font-semibold text-[#212529]">Portfolio Admin Login</h1>
+            </div>
+
+            <div className="p-6 space-y-4">
+              <p className="text-sm text-[#6c757d]">
+                Sign in to manage projects displayed on the portfolio homepage.
+              </p>
+
+              {loginError && (
+                <div className="p-3 bg-[#f8d7da] border border-[#f5c2c7] rounded text-sm text-[#842029] flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{loginError}</span>
+                </div>
+              )}
+
+              <form onSubmit={handleLogin} className="space-y-4">
+                <div>
+                  <label className="block text-sm font-medium text-[#212529] mb-1">
+                    Username
+                  </label>
+                  <div className="relative">
+                    <User className="w-4 h-4 absolute left-3 top-2.5 text-[#6c757d]" />
+                    <input
+                      type="text"
+                      required
+                      placeholder="admin"
+                      value={usernameInput}
+                      onChange={e => setUsernameInput(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[#ced4da] rounded focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25 text-[#212529]"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-sm font-medium text-[#212529] mb-1">
+                    Password
+                  </label>
+                  <div className="relative">
+                    <Lock className="w-4 h-4 absolute left-3 top-2.5 text-[#6c757d]" />
+                    <input
+                      type="password"
+                      required
+                      placeholder="••••••••"
+                      value={passwordInput}
+                      onChange={e => setPasswordInput(e.target.value)}
+                      className="w-full pl-9 pr-3 py-2 text-sm bg-white border border-[#ced4da] rounded focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25 text-[#212529]"
+                    />
+                  </div>
+                </div>
+
+                <button
+                  type="submit"
+                  disabled={isSubmittingLogin}
+                  className="w-full py-2 px-4 bg-[#0d6efd] hover:bg-[#0b5ed7] text-white text-sm font-medium rounded transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  {isSubmittingLogin ? 'Signing in...' : 'Sign In'}
+                </button>
+              </form>
+            </div>
+
+            <div className="px-6 py-3 bg-[#f8f9fa] border-t border-[#dee2e6] text-center">
+              <Link href="/" className="inline-flex items-center gap-1.5 text-sm text-[#0d6efd] hover:underline">
+                <ArrowLeft className="w-3.5 h-3.5" /> Return to Public Portfolio
+              </Link>
+            </div>
           </div>
         </div>
       </div>
@@ -268,109 +329,118 @@ export default function AdminPage() {
 
   // --- AUTHENTICATED DASHBOARD SCREEN ---
   return (
-    <div className="min-h-screen bg-slate-950 font-sans text-slate-100 p-6 md:p-12">
-      <div className="max-w-6xl mx-auto space-y-8">
-        {/* --- HEADER --- */}
-        <header className="bg-slate-900/90 border border-slate-800 rounded-2xl p-6 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4 backdrop-blur-md shadow-xl">
+    <div className="min-h-screen bg-[#f8f9fa] text-[#212529]">
+      {/* Bootstrap Dark Navbar */}
+      <nav className="bg-[#212529] text-white border-b border-[#343a40]">
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-blue-600/10 border border-blue-500/20 text-blue-400 rounded-xl">
-              <LayoutDashboard className="w-5 h-5" />
-            </div>
-            <div>
-              <h1 className="text-xl font-bold text-white">Portfolio Admin Dashboard</h1>
-              <p className="text-xs text-slate-400">Authenticated as <span className="text-blue-400 font-mono">admin</span></p>
-            </div>
+            <span className="text-base font-semibold text-white">Portfolio Admin</span>
+            <span className="px-2 py-0.5 text-xs font-medium bg-[#198754] text-white rounded">
+              admin
+            </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href="/migration"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-white bg-[#0d6efd] hover:bg-[#0b5ed7] rounded transition-colors"
+            >
+              <Database className="w-3.5 h-3.5" /> DB Migration
+            </Link>
+
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-300 bg-slate-800 border border-slate-700 rounded-lg hover:bg-slate-700 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-white/90 hover:text-white border border-white/25 rounded transition-colors"
             >
-              <ArrowLeft className="w-3.5 h-3.5" /> View Live Site
+              <ArrowLeft className="w-3.5 h-3.5" /> View Site
             </Link>
 
             <button
               onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-red-400 bg-red-500/10 border border-red-500/20 rounded-lg hover:bg-red-500/20 transition-colors"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium text-white bg-[#dc3545] hover:bg-[#bb2d3b] rounded transition-colors cursor-pointer"
             >
               <LogOut className="w-3.5 h-3.5" /> Sign Out
             </button>
           </div>
-        </header>
+        </div>
+      </nav>
 
-        {/* --- STATUS BANNER --- */}
+      <main className="max-w-6xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Flash Status Alert */}
         {statusMessage && (
           <div
-            className={`p-4 rounded-xl border flex items-center gap-2 text-xs font-medium ${
+            className={`px-4 py-3 rounded border flex items-center gap-2 text-sm ${
               statusMessage.type === 'success'
-                ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
-                : 'bg-red-500/10 border-red-500/30 text-red-400'
+                ? 'bg-[#d1e7dd] border-[#badbcc] text-[#0f5132]'
+                : 'bg-[#f8d7da] border-[#f5c2c7] text-[#842029]'
             }`}
           >
-            {statusMessage.type === 'success' ? <CheckCircle2 className="w-4 h-4 shrink-0" /> : <AlertCircle className="w-4 h-4 shrink-0" />}
+            {statusMessage.type === 'success' ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
             <span>{statusMessage.text}</span>
           </div>
         )}
 
-        <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* --- ADD NEW PROJECT FORM --- */}
-          <section className="bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-lg">
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-3">
-              <FolderPlus className="w-4 h-4 text-blue-400" />
-              <h2 className="text-sm font-bold text-white uppercase tracking-wider">Add New Project</h2>
+          <section className="bg-white border border-[#dee2e6] rounded-md shadow-xs self-start overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6]">
+              <h2 className="text-base font-semibold text-[#212529]">Add New Project</h2>
             </div>
 
-            <form onSubmit={handleCreateProject} className="space-y-4 text-xs">
+            <form onSubmit={handleCreateProject} className="p-4 space-y-3.5 text-sm">
               <div>
-                <label className="block text-slate-300 font-semibold mb-1">Project Title *</label>
+                <label className="block font-medium text-[#212529] mb-1">Project Title *</label>
                 <input
                   type="text"
                   required
                   placeholder="e.g. Price Compare Pro"
                   value={newProject.title}
                   onChange={e => setNewProject({ ...newProject, title: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-white placeholder:text-slate-600"
+                  className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25 text-[#212529]"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-300 font-semibold mb-1">Description *</label>
+                <label className="block font-medium text-[#212529] mb-1">Description *</label>
                 <textarea
                   required
                   rows={4}
                   placeholder="Detailed description of architecture and features..."
                   value={newProject.description}
                   onChange={e => setNewProject({ ...newProject, description: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-white placeholder:text-slate-600 leading-relaxed"
+                  className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25 text-[#212529] leading-relaxed"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-300 font-semibold mb-1">Image URL (Optional)</label>
+                <label className="block font-medium text-[#212529] mb-1">Image URL (Optional)</label>
                 <input
                   type="text"
-                  placeholder="e.g. /images/project1.png or https://..."
+                  placeholder="e.g. /projects/project1.jpg"
                   value={newProject.image_url}
                   onChange={e => setNewProject({ ...newProject, image_url: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-white placeholder:text-slate-600 font-mono text-[11px]"
+                  className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25 text-[#212529] font-mono text-xs"
                 />
               </div>
 
               <div>
-                <label className="block text-slate-300 font-semibold mb-1">Project Link URL (Optional)</label>
+                <label className="block font-medium text-[#212529] mb-1">Project Link URL (Optional)</label>
                 <input
                   type="text"
-                  placeholder="e.g. https://github.com/kavonxcampbell"
+                  placeholder="e.g. /invoice or https://github.com/..."
                   value={newProject.project_url}
                   onChange={e => setNewProject({ ...newProject, project_url: e.target.value })}
-                  className="w-full px-3 py-2 bg-slate-950 border border-slate-800 rounded-lg focus:outline-hidden focus:ring-2 focus:ring-blue-500 text-white placeholder:text-slate-600 font-mono text-[11px]"
+                  className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25 text-[#212529] font-mono text-xs"
                 />
               </div>
 
               <button
                 type="submit"
-                className="w-full py-2.5 px-4 bg-blue-600 hover:bg-blue-500 text-white font-bold rounded-lg transition-colors flex items-center justify-center gap-1.5 shadow-md"
+                className="w-full py-2 px-4 bg-[#0d6efd] hover:bg-[#0b5ed7] text-white font-medium rounded transition-colors flex items-center justify-center gap-1.5 cursor-pointer"
               >
                 <PlusCircle className="w-4 h-4" /> Save Project
               </button>
@@ -378,147 +448,178 @@ export default function AdminPage() {
           </section>
 
           {/* --- EXISTING PROJECTS LIST --- */}
-          <section className="lg:col-span-2 bg-slate-900 border border-slate-800 rounded-2xl p-6 space-y-4 shadow-lg">
-            <div className="flex justify-between items-center border-b border-slate-800 pb-3">
-              <h2 className="text-sm font-bold text-white uppercase tracking-wider">
+          <section className="lg:col-span-2 bg-white border border-[#dee2e6] rounded-md shadow-xs overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6] flex justify-between items-center">
+              <h2 className="text-base font-semibold text-[#212529]">
                 Existing Projects ({projects.length})
               </h2>
               <button
                 onClick={fetchProjects}
-                className="text-xs text-blue-400 hover:underline font-mono"
+                className="px-2.5 py-1 text-xs font-medium text-[#0d6efd] bg-white hover:bg-[#e9ecef] border border-[#ced4da] rounded transition-colors cursor-pointer"
               >
                 Refresh
               </button>
             </div>
 
-            {isLoadingProjects ? (
-              <p className="text-xs text-slate-500">Loading projects...</p>
-            ) : projects.length === 0 ? (
-              <p className="text-xs text-slate-500">No projects currently stored in database.</p>
-            ) : (
-              <div className="space-y-4">
-                {projects.map(project => (
-                  <div
-                    key={project.id}
-                    className="p-4 bg-slate-950 border border-slate-800 rounded-xl space-y-3 hover:border-slate-700 transition-colors"
-                  >
-                    {editingProject?.id === project.id ? (
-                      /* EDITING INLINE FORM */
-                      <form onSubmit={handleUpdateProject} className="space-y-3 text-xs">
-                        <div className="flex justify-between items-center pb-2 border-b border-slate-800">
-                          <span className="font-bold text-blue-400">Editing Project #{project.id}</span>
-                          <button
-                            type="button"
-                            onClick={() => setEditingProject(null)}
-                            className="text-slate-400 hover:text-white"
-                          >
-                            <X className="w-4 h-4" />
-                          </button>
-                        </div>
-
-                        <input
-                          type="text"
-                          required
-                          value={editingProject.title}
-                          onChange={e => setEditingProject({ ...editingProject, title: e.target.value })}
-                          className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white"
-                        />
-
-                        <textarea
-                          required
-                          rows={3}
-                          value={editingProject.description}
-                          onChange={e => setEditingProject({ ...editingProject, description: e.target.value })}
-                          className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white leading-relaxed"
-                        />
-
-                        <input
-                          type="text"
-                          value={editingProject.image_url || ''}
-                          placeholder="Image URL"
-                          onChange={e => setEditingProject({ ...editingProject, image_url: e.target.value })}
-                          className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-[11px]"
-                        />
-
-                        <input
-                          type="text"
-                          value={editingProject.project_url || ''}
-                          placeholder="Project URL"
-                          onChange={e => setEditingProject({ ...editingProject, project_url: e.target.value })}
-                          className="w-full px-3 py-1.5 bg-slate-900 border border-slate-700 rounded-lg text-white font-mono text-[11px]"
-                        />
-
-                        <div className="flex gap-2">
-                          <button
-                            type="submit"
-                            className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold rounded-md flex items-center gap-1"
-                          >
-                            <Save className="w-3.5 h-3.5" /> Save Changes
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setEditingProject(null)}
-                            className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-md"
-                          >
-                            Cancel
-                          </button>
-                        </div>
-                      </form>
-                    ) : (
-                      /* NORMAL PROJECT DISPLAY */
-                      <>
-                        <div className="flex items-start justify-between gap-4">
-                          <div>
-                            <h3 className="text-sm font-bold text-white flex items-center gap-2">
-                              {project.title}
-                              {project.project_url && (
-                                <a
-                                  href={project.project_url}
-                                  target="_blank"
-                                  rel="noopener noreferrer"
-                                  className="text-blue-400 hover:text-blue-300"
-                                >
-                                  <ExternalLink className="w-3.5 h-3.5" />
-                                </a>
-                              )}
-                            </h3>
-                            <p className="text-xs text-slate-400 mt-1 leading-relaxed whitespace-pre-wrap">
-                              {project.description}
-                            </p>
-                          </div>
-
-                          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="p-4">
+              {isLoadingProjects ? (
+                <p className="text-sm text-[#6c757d]">Loading projects...</p>
+              ) : projects.length === 0 ? (
+                <p className="text-sm text-[#6c757d]">No projects currently stored in database.</p>
+              ) : (
+                <div className="divide-y divide-[#dee2e6] border border-[#dee2e6] rounded">
+                  {projects.map(project => (
+                    <div key={project.id} className="p-4 bg-white space-y-3">
+                      {editingProject?.id === project.id ? (
+                        <form onSubmit={handleUpdateProject} className="space-y-3 text-sm">
+                          <div className="flex justify-between items-center pb-2 border-b border-[#dee2e6]">
+                            <span className="font-semibold text-[#0d6efd]">Editing Project #{project.id}</span>
                             <button
-                              onClick={() => setEditingProject(project)}
-                              className="p-1.5 bg-slate-900 hover:bg-slate-800 text-blue-400 border border-slate-800 rounded-lg transition-colors"
-                              title="Edit Project"
+                              type="button"
+                              onClick={() => setEditingProject(null)}
+                              className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
                             >
-                              <Edit2 className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              onClick={() => handleDeleteProject(project.id)}
-                              className="p-1.5 bg-slate-900 hover:bg-red-950/50 text-red-400 border border-slate-800 rounded-lg transition-colors"
-                              title="Delete Project"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
+                              <X className="w-4 h-4" />
                             </button>
                           </div>
-                        </div>
 
-                        {project.image_url && (
-                          <div className="text-[10px] font-mono text-slate-500 bg-slate-900 p-2 rounded-lg border border-slate-800/60 truncate">
-                            Image: {project.image_url}
+                          <input
+                            type="text"
+                            required
+                            value={editingProject.title}
+                            onChange={e => setEditingProject({ ...editingProject, title: e.target.value })}
+                            className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded text-[#212529]"
+                          />
+
+                          <textarea
+                            required
+                            rows={3}
+                            value={editingProject.description}
+                            onChange={e => setEditingProject({ ...editingProject, description: e.target.value })}
+                            className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded text-[#212529] leading-relaxed"
+                          />
+
+                          <input
+                            type="text"
+                            value={editingProject.image_url || ''}
+                            placeholder="Image URL"
+                            onChange={e => setEditingProject({ ...editingProject, image_url: e.target.value })}
+                            className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded text-[#212529] font-mono text-xs"
+                          />
+
+                          <input
+                            type="text"
+                            value={editingProject.project_url || ''}
+                            placeholder="Project URL"
+                            onChange={e => setEditingProject({ ...editingProject, project_url: e.target.value })}
+                            className="w-full px-3 py-1.5 bg-white border border-[#ced4da] rounded text-[#212529] font-mono text-xs"
+                          />
+
+                          <div className="flex gap-2">
+                            <button
+                              type="submit"
+                              className="px-3 py-1.5 bg-[#198754] hover:bg-[#157347] text-white font-medium rounded flex items-center gap-1 cursor-pointer"
+                            >
+                              <Save className="w-3.5 h-3.5" /> Save Changes
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingProject(null)}
+                              className="px-3 py-1.5 bg-[#6c757d] hover:bg-[#5c636a] text-white font-medium rounded cursor-pointer"
+                            >
+                              Cancel
+                            </button>
                           </div>
-                        )}
-                      </>
-                    )}
-                  </div>
-                ))}
-              </div>
-            )}
+                        </form>
+                      ) : (
+                        <>
+                          <div className="flex items-start justify-between gap-4">
+                            <div>
+                              <h3 className="text-base font-semibold text-[#212529] flex items-center gap-2">
+                                {project.title}
+                                {project.project_url && (
+                                  <a
+                                    href={project.project_url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="text-[#0d6efd] hover:text-[#0b5ed7]"
+                                  >
+                                    <ExternalLink className="w-3.5 h-3.5" />
+                                  </a>
+                                )}
+                              </h3>
+                              <p className="text-sm text-[#495057] mt-1 leading-relaxed whitespace-pre-wrap">
+                                {project.description}
+                              </p>
+                            </div>
+
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                onClick={() => setEditingProject(project)}
+                                className="px-2.5 py-1.5 bg-white hover:bg-[#e9ecef] text-[#0d6efd] border border-[#ced4da] rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                                title="Edit Project"
+                              >
+                                <Edit2 className="w-3.5 h-3.5" /> Edit
+                              </button>
+                              <button
+                                onClick={() => setConfirmDeleteId(project.id)}
+                                className="px-2.5 py-1.5 bg-white hover:bg-[#f8d7da] text-[#dc3545] border border-[#f5c2c7] rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer"
+                                title="Delete Project"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" /> Delete
+                              </button>
+                            </div>
+                          </div>
+
+                          {project.image_url && (
+                            <div className="text-xs font-mono text-[#6c757d] bg-[#f8f9fa] px-2.5 py-1.5 rounded border border-[#dee2e6] truncate">
+                              Image: {project.image_url}
+                            </div>
+                          )}
+                        </>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           </section>
         </div>
-      </div>
+      </main>
+
+      {/* Bootstrap Delete Confirmation Modal */}
+      {confirmDeleteId !== null && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white border border-[#dee2e6] rounded-md shadow-lg overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#212529]">Confirm Deletion</h3>
+              <button
+                onClick={() => setConfirmDeleteId(null)}
+                className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 text-sm text-[#495057]">
+              Are you sure you want to delete project #{confirmDeleteId}? This action cannot be undone.
+            </div>
+            <div className="px-4 py-3 bg-[#f8f9fa] border-t border-[#dee2e6] flex justify-end gap-2">
+              <button
+                onClick={() => setConfirmDeleteId(null)}
+                className="px-3 py-1.5 text-sm font-medium bg-[#6c757d] hover:bg-[#5c636a] text-white rounded cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => handleDeleteProject(confirmDeleteId)}
+                className="px-3 py-1.5 text-sm font-medium bg-[#dc3545] hover:bg-[#bb2d3b] text-white rounded cursor-pointer"
+              >
+                Delete Project
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

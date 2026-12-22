@@ -17,19 +17,32 @@ __pycache__/
 venv/
 ENV/
 
-# Database & Storage
+# Database, Backups & Runtime Exports
 *.db
+*.db-shm
+*.db-wal
+*.db-journal
 *.sqlite
 *.sqlite3
+kavon-api/backups/
+kavon-api/exports/
 
-# Environment & Secrets
+# Environment, Secrets & Keys
 .env
 .env*.local
 *.pem
 *.key
+*.crt
 keys.json
+kavon-api/keys/
+id_rsa
+id_rsa.pub
+id_ed25519
+id_ed25519.pub
 
-# Proxy Data & Certificates
+# Service Runtime Data (keep docker-compose.yml tracked)
+pihole/etc-pihole/
+pihole/etc-dnsmasq.d/
 /nginx/data/
 /nginx/letsencrypt/
 /proxy/data/

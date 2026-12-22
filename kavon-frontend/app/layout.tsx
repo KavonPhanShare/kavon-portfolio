@@ -13,8 +13,11 @@ const geistMono = Geist_Mono({
 });
 
 export const metadata: Metadata = {
-  title: "Budget Sprint",
-  description: "OLED optimized debt tracking",
+  title: {
+    default: "Kavon Campbell | Full-Stack Developer & Homelab",
+    template: "%s | Kavon Campbell",
+  },
+  description: "Full-stack developer portfolio and homelab projects running on Raspberry Pi ARM64.",
 };
 
 export default function RootLayout({
@@ -23,24 +26,9 @@ export default function RootLayout({
   children: React.ReactNode;
 }>) {
   return (
-    <html lang="en" suppressHydrationWarning>
-      <head>
-        {/* This tiny script runs BEFORE the page renders to prevent the white flash */}
-        <script
-          dangerouslySetInnerHTML={{
-            __html: `
-              try {
-                if (localStorage.getItem('budget-theme') === 'dark') {
-                  document.documentElement.classList.add('dark-mode');
-                  document.body.classList.add('dark-mode');
-                }
-              } catch (e) {}
-            `,
-          }}
-        />
-      </head>
+    <html lang="en">
       <body
-        className={`${geistSans.variable} ${geistMono.variable} antialiased transition-colors duration-300`}
+        className={`${geistSans.variable} ${geistMono.variable} bg-[#f8f9fa] text-[#212529] antialiased`}
       >
         {children}
       </body>

@@ -1,13 +1,15 @@
 services:
   watchtower:
-    image: containrrr/watchtower
+    image: containrrr/watchtower:latest
     container_name: watchtower
     restart: always
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
     environment:
+      - TZ=America/Jamaica
       - WATCHTOWER_CLEANUP=true
-      - WATCHTOWER_POLL_INTERVAL=86400
-      - WATCHTOWER_NOTIFICATION_URL=discord://DIOglWzqpGvQ8asHYXyJpo9HBBflUyklYV2xo_x6TDfK637FiKDF0Zt3dCm6V_Hkiloh@1483658105291014214
+      - WATCHTOWER_SCHEDULE=0 0 4 * * *
+      - WATCHTOWER_DISABLE_CONTAINERS=kavon-web kavon-api
       - WATCHTOWER_NOTIFICATIONS=shoutrrr
+      - WATCHTOWER_NOTIFICATION_URL=discord://DIOglWzqpGvQ8asHYXyJpo9HBBflUyklYV2xo_x6TDfK637FiKDF0Zt3dCm6V_Hkiloh@1483658105291014214
       - WATCHTOWER_NOTIFICATION_TITLE_TAG=Pi-Portainer-Update

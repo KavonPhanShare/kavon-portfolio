@@ -1,31 +1,15 @@
 services:
-  # --- TUNNEL (The Front Door) ---
-  ngrok:
-    image: ngrok/ngrok:latest
-    container_name: ngrok
+  # --- CLOUDFLARE TUNNEL (The Front Door) ---
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: cloudflared
     restart: always
-    environment:
-      - NGROK_AUTHTOKEN=36uVZJ4nJ8I90UqFtfXiHRnDMmv_eEo2gaShjWxq5XH9YMeo
-    command: ["http", "nginx-proxy:80"] 
+    command: tunnel --no-autoupdate run --token ${CLOUDFLARE_TUNNEL_TOKEN}
     networks:
       - portfolio-network
     depends_on:
-      - nginx-proxy
-
-  # --- PROXY MANAGER (The Receptionist) ---
-  nginx-proxy:
-    image: 'jc21/nginx-proxy-manager:latest'
-    container_name: nginx-proxy
-    restart: unless-stopped
-    ports:
-      - '80:80'
-      - '81:81'
-      - '443:443'
-    volumes:
-      - ./nginx/data:/data
-      - ./nginx/letsencrypt:/etc/letsencrypt
-    networks:
-      - portfolio-network
+      - kavon-web
+      - kavon-api
 
 
   # --- PORTAINER (Docker Management UI) ---
@@ -62,11 +46,29 @@ services:
       dockerfile: Dockerfile
     container_name: kavon-api
     restart: always
+    environment:
+      - JWT_SECRET=${JWT_SECRET}
     ports:
       - "8100:8100"
     volumes:
       - ./kavon-api:/app
       - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - portfolio-network
+
+  # --- DATABASE (PostgreSQL) ---
+  postgres:
+    image: postgres:15-alpine
+    container_name: kavon-postgres
+    restart: always
+    environment:
+      - POSTGRES_USER=kavon
+      - POSTGRES_PASSWORD=postgrespassword
+      - POSTGRES_DB=your_db_name
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
     networks:
       - portfolio-network
 
@@ -76,3 +78,6 @@ networks:
 
 volumes:
   portainer_data:
+  pgdata:
+    name: portfolio_pgdata
+    external: true
