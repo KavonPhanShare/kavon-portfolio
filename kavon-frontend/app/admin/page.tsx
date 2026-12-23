@@ -15,7 +15,14 @@ import {
   ExternalLink,
   Save,
   X,
-  Database
+  Database,
+  KeyRound,
+  Eye,
+  EyeOff,
+  Copy,
+  Check,
+  RefreshCw,
+  Clock
 } from 'lucide-react';
 
 interface Project {
@@ -80,6 +87,72 @@ export default function AdminPage() {
   // State for project being edited
   const [editingProject, setEditingProject] = useState<Project | null>(null);
 
+  // Team Secret Chat — Hourly Rotating Passcode State
+  const [vaultStatus, setVaultStatus] = useState<{
+    passcode: string;
+    seconds_remaining: number;
+    active_members_count: number;
+    active_members: string[];
+    active_messages_count: number;
+  } | null>(null);
+  const [showVaultPasscode, setShowVaultPasscode] = useState(false);
+  const [copiedVaultCode, setCopiedVaultCode] = useState(false);
+  const [rotatingVault, setRotatingVault] = useState(false);
+  const [confirmClearVault, setConfirmClearVault] = useState(false);
+
+  const fetchVaultStatus = async () => {
+    try {
+      const res = await authFetch(`${getApiBaseUrl()}/api/vault-chat/admin/status`);
+      if (res.ok) {
+        const data = await res.json();
+        setVaultStatus(data);
+      }
+    } catch {}
+  };
+
+  const handleRotateVaultPasscode = async () => {
+    setRotatingVault(true);
+    try {
+      const res = await authFetch(`${getApiBaseUrl()}/api/vault-chat/admin/rotate`, { method: 'POST' });
+      if (res.ok) {
+        await fetchVaultStatus();
+        showStatus('Rotated hourly room passcode and reset active room sessions.');
+      } else {
+        showStatus('Failed to rotate room passcode.', 'error');
+      }
+    } catch {
+      showStatus('Error rotating room passcode.', 'error');
+    } finally {
+      setRotatingVault(false);
+    }
+  };
+
+  const handleClearVaultMessages = async () => {
+    try {
+      const res = await authFetch(`${getApiBaseUrl()}/api/vault-chat/admin/clear`, { method: 'POST' });
+      if (res.ok) {
+        setConfirmClearVault(false);
+        await fetchVaultStatus();
+        showStatus('Wiped all ephemeral messages from room RAM.');
+      } else {
+        showStatus('Failed to clear room messages.', 'error');
+      }
+    } catch {
+      showStatus('Error clearing room messages.', 'error');
+    }
+  };
+
+  const handleCopyVaultCode = async () => {
+    if (!vaultStatus?.passcode) return;
+    try {
+      await navigator.clipboard.writeText(vaultStatus.passcode);
+      setCopiedVaultCode(true);
+      setTimeout(() => setCopiedVaultCode(false), 2000);
+    } catch {
+      showStatus('Could not copy passcode to clipboard.', 'error');
+    }
+  };
+
   useEffect(() => {
     const checkSession = async () => {
       try {
@@ -87,6 +160,7 @@ export default function AdminPage() {
         if (res.ok) {
           setIsAuthenticated(true);
           fetchProjects();
+          fetchVaultStatus();
         }
       } catch {
         // Not authenticated
@@ -94,6 +168,26 @@ export default function AdminPage() {
     };
     checkSession();
   }, []);
+
+  // Tick hourly passcode countdown and refresh at hour boundary
+  useEffect(() => {
+    if (!isAuthenticated) return;
+    const tick = setInterval(() => {
+      setVaultStatus((prev) => {
+        if (!prev) return prev;
+        if (prev.seconds_remaining <= 1) {
+          fetchVaultStatus();
+          return prev;
+        }
+        return { ...prev, seconds_remaining: prev.seconds_remaining - 1 };
+      });
+    }, 1000);
+    const refresh = setInterval(fetchVaultStatus, 15000);
+    return () => {
+      clearInterval(tick);
+      clearInterval(refresh);
+    };
+  }, [isAuthenticated]);
 
   const showStatus = (text: string, type: 'success' | 'error' = 'success') => {
     setStatusMessage({ text, type });
@@ -133,6 +227,7 @@ export default function AdminPage() {
         setPasswordInput('');
         setIsAuthenticated(true);
         fetchProjects();
+        fetchVaultStatus();
         showStatus('Logged in successfully!');
       } else {
         setLoginError(data.detail || 'Invalid username or password.');
@@ -384,6 +479,84 @@ export default function AdminPage() {
           </div>
         )}
 
+        {/* --- TEAM SECRET CHAT: HOURLY ACCESS PASSCODE PANEL --- */}
+        {vaultStatus && (
+          <section className="bg-white border border-[#dee2e6] rounded-md shadow-xs overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6] flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <KeyRound className="w-4 h-4 text-[#0d6efd]" />
+                <h2 className="text-base font-semibold text-[#212529]">
+                  Team Secret Chat &mdash; Hourly Access Code
+                </h2>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded bg-[#fff3cd] border border-[#ffecb5] text-[#664d03] text-xs font-mono">
+                  <Clock className="w-3.5 h-3.5" />
+                  Rotates in {String(Math.floor(vaultStatus.seconds_remaining / 60)).padStart(2, '0')}:
+                  {String(vaultStatus.seconds_remaining % 60).padStart(2, '0')}
+                </span>
+                <Link
+                  href="/vault-chat"
+                  className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#0d6efd] bg-white hover:bg-[#e9ecef] border border-[#ced4da] rounded"
+                >
+                  Open Room <ExternalLink className="w-3 h-3" />
+                </Link>
+              </div>
+            </div>
+
+            <div className="p-4 flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+              <div className="space-y-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  <code className="px-3.5 py-2 rounded bg-[#f8f9fa] border border-[#ced4da] text-base font-mono font-semibold tracking-wider text-[#212529]">
+                    {showVaultPasscode ? vaultStatus.passcode : '••••-••••-••••-••••'}
+                  </code>
+                  <button
+                    type="button"
+                    onClick={() => setShowVaultPasscode((v) => !v)}
+                    className="px-2.5 py-2 text-xs font-medium bg-white hover:bg-[#e9ecef] text-[#212529] border border-[#ced4da] rounded inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {showVaultPasscode ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    {showVaultPasscode ? 'Hide' : 'Reveal'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleCopyVaultCode}
+                    className="px-3 py-2 text-xs font-medium bg-[#0d6efd] hover:bg-[#0b5ed7] text-white rounded inline-flex items-center gap-1.5 cursor-pointer"
+                  >
+                    {copiedVaultCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedVaultCode ? 'Copied!' : 'Copy Code'}
+                  </button>
+                </div>
+                <div className="text-xs text-[#6c757d]">
+                  Active in room: <strong>{vaultStatus.active_members_count}</strong> member(s)
+                  {vaultStatus.active_members.length > 0 && ` (${vaultStatus.active_members.join(', ')})`}
+                  {' '}&middot; Messages in RAM: <strong>{vaultStatus.active_messages_count}</strong>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleRotateVaultPasscode}
+                  disabled={rotatingVault}
+                  className="px-3 py-1.5 text-xs font-medium bg-[#198754] hover:bg-[#157347] disabled:opacity-50 text-white rounded inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  {rotatingVault ? 'Rotating...' : 'Rotate Code Now'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClearVault(true)}
+                  className="px-3 py-1.5 text-xs font-medium bg-white hover:bg-[#f8d7da] text-[#dc3545] border border-[#f5c2c7] rounded inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Wipe Room RAM
+                </button>
+              </div>
+            </div>
+          </section>
+        )}
+
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* --- ADD NEW PROJECT FORM --- */}
           <section className="bg-white border border-[#dee2e6] rounded-md shadow-xs self-start overflow-hidden">
@@ -615,6 +788,42 @@ export default function AdminPage() {
                 className="px-3 py-1.5 text-sm font-medium bg-[#dc3545] hover:bg-[#bb2d3b] text-white rounded cursor-pointer"
               >
                 Delete Project
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Confirm Wipe Vault Room Messages Modal */}
+      {confirmClearVault && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-white border border-[#dee2e6] rounded-md shadow-lg overflow-hidden">
+            <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between">
+              <h3 className="text-base font-semibold text-[#212529]">Wipe Secret Chat RAM?</h3>
+              <button
+                onClick={() => setConfirmClearVault(false)}
+                className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-4 text-sm text-[#495057]">
+              This immediately clears all shared messages and secrets from server memory.
+            </div>
+            <div className="px-4 py-3 bg-[#f8f9fa] border-t border-[#dee2e6] flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmClearVault(false)}
+                className="px-3 py-1.5 text-sm font-medium bg-[#6c757d] hover:bg-[#5c636a] text-white rounded cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={handleClearVaultMessages}
+                className="px-3 py-1.5 text-sm font-medium bg-[#dc3545] hover:bg-[#bb2d3b] text-white rounded cursor-pointer"
+              >
+                Wipe Messages
               </button>
             </div>
           </div>
