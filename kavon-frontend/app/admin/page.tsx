@@ -87,22 +87,21 @@ export default function AdminPage() {
   // State for project being edited
   const [editingProject, setEditingProject] = useState<Project | null>(null);
 
-  // Team Secret Chat — Hourly Rotating Passcode State
+  // Team Password Vault — Hourly Rotating Passcode State
   const [vaultStatus, setVaultStatus] = useState<{
     passcode: string;
     seconds_remaining: number;
     active_members_count: number;
     active_members: string[];
-    active_messages_count: number;
+    entries_count: number;
   } | null>(null);
   const [showVaultPasscode, setShowVaultPasscode] = useState(false);
   const [copiedVaultCode, setCopiedVaultCode] = useState(false);
   const [rotatingVault, setRotatingVault] = useState(false);
-  const [confirmClearVault, setConfirmClearVault] = useState(false);
 
   const fetchVaultStatus = async () => {
     try {
-      const res = await authFetch(`${getApiBaseUrl()}/api/vault-chat/admin/status`);
+      const res = await authFetch(`${getApiBaseUrl()}/api/vault/admin/status`);
       if (res.ok) {
         const data = await res.json();
         setVaultStatus(data);
@@ -113,32 +112,17 @@ export default function AdminPage() {
   const handleRotateVaultPasscode = async () => {
     setRotatingVault(true);
     try {
-      const res = await authFetch(`${getApiBaseUrl()}/api/vault-chat/admin/rotate`, { method: 'POST' });
+      const res = await authFetch(`${getApiBaseUrl()}/api/vault/admin/rotate`, { method: 'POST' });
       if (res.ok) {
         await fetchVaultStatus();
-        showStatus('Rotated hourly room passcode and reset active room sessions.');
+        showStatus('Rotated hourly vault passcode and locked active vault sessions (stored credentials remain safe).');
       } else {
-        showStatus('Failed to rotate room passcode.', 'error');
+        showStatus('Failed to rotate vault passcode.', 'error');
       }
     } catch {
-      showStatus('Error rotating room passcode.', 'error');
+      showStatus('Error rotating vault passcode.', 'error');
     } finally {
       setRotatingVault(false);
-    }
-  };
-
-  const handleClearVaultMessages = async () => {
-    try {
-      const res = await authFetch(`${getApiBaseUrl()}/api/vault-chat/admin/clear`, { method: 'POST' });
-      if (res.ok) {
-        setConfirmClearVault(false);
-        await fetchVaultStatus();
-        showStatus('Wiped all ephemeral messages from room RAM.');
-      } else {
-        showStatus('Failed to clear room messages.', 'error');
-      }
-    } catch {
-      showStatus('Error clearing room messages.', 'error');
     }
   };
 
@@ -479,14 +463,14 @@ export default function AdminPage() {
           </div>
         )}
 
-        {/* --- TEAM SECRET CHAT: HOURLY ACCESS PASSCODE PANEL --- */}
+        {/* --- TEAM PASSWORD VAULT: HOURLY ACCESS PASSCODE PANEL --- */}
         {vaultStatus && (
           <section className="bg-white border border-[#dee2e6] rounded-md shadow-xs overflow-hidden">
             <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6] flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <KeyRound className="w-4 h-4 text-[#0d6efd]" />
                 <h2 className="text-base font-semibold text-[#212529]">
-                  Team Secret Chat &mdash; Hourly Access Code
+                  Team Password Vault &mdash; Hourly Access Code
                 </h2>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -496,10 +480,10 @@ export default function AdminPage() {
                   {String(vaultStatus.seconds_remaining % 60).padStart(2, '0')}
                 </span>
                 <Link
-                  href="/vault-chat"
+                  href="/vault"
                   className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-[#0d6efd] bg-white hover:bg-[#e9ecef] border border-[#ced4da] rounded"
                 >
-                  Open Room <ExternalLink className="w-3 h-3" />
+                  Open Vault <ExternalLink className="w-3 h-3" />
                 </Link>
               </div>
             </div>
@@ -528,9 +512,9 @@ export default function AdminPage() {
                   </button>
                 </div>
                 <div className="text-xs text-[#6c757d]">
-                  Active in room: <strong>{vaultStatus.active_members_count}</strong> member(s)
+                  Stored Credentials: <strong>{vaultStatus.entries_count}</strong> (AES-256-GCM encrypted)
+                  {' '}&middot; Active Vault Sessions: <strong>{vaultStatus.active_members_count}</strong>
                   {vaultStatus.active_members.length > 0 && ` (${vaultStatus.active_members.join(', ')})`}
-                  {' '}&middot; Messages in RAM: <strong>{vaultStatus.active_messages_count}</strong>
                 </div>
               </div>
 
@@ -543,14 +527,6 @@ export default function AdminPage() {
                 >
                   <RefreshCw className="w-3.5 h-3.5" />
                   {rotatingVault ? 'Rotating...' : 'Rotate Code Now'}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setConfirmClearVault(true)}
-                  className="px-3 py-1.5 text-xs font-medium bg-white hover:bg-[#f8d7da] text-[#dc3545] border border-[#f5c2c7] rounded inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  Wipe Room RAM
                 </button>
               </div>
             </div>
@@ -788,42 +764,6 @@ export default function AdminPage() {
                 className="px-3 py-1.5 text-sm font-medium bg-[#dc3545] hover:bg-[#bb2d3b] text-white rounded cursor-pointer"
               >
                 Delete Project
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Confirm Wipe Vault Room Messages Modal */}
-      {confirmClearVault && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
-          <div className="w-full max-w-sm bg-white border border-[#dee2e6] rounded-md shadow-lg overflow-hidden">
-            <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between">
-              <h3 className="text-base font-semibold text-[#212529]">Wipe Secret Chat RAM?</h3>
-              <button
-                onClick={() => setConfirmClearVault(false)}
-                className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <div className="p-4 text-sm text-[#495057]">
-              This immediately clears all shared messages and secrets from server memory.
-            </div>
-            <div className="px-4 py-3 bg-[#f8f9fa] border-t border-[#dee2e6] flex justify-end gap-2">
-              <button
-                type="button"
-                onClick={() => setConfirmClearVault(false)}
-                className="px-3 py-1.5 text-sm font-medium bg-[#6c757d] hover:bg-[#5c636a] text-white rounded cursor-pointer"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={handleClearVaultMessages}
-                className="px-3 py-1.5 text-sm font-medium bg-[#dc3545] hover:bg-[#bb2d3b] text-white rounded cursor-pointer"
-              >
-                Wipe Messages
               </button>
             </div>
           </div>

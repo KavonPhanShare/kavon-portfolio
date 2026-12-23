@@ -45,11 +45,11 @@ app = FastAPI(
 from migration_router import router as migration_router
 from construction_router import router as construction_router
 from social_router import router as social_router
-from vault_chat_router import router as vault_chat_router
+from vault_router import router as vault_router
 app.include_router(migration_router)
 app.include_router(construction_router)
 app.include_router(social_router)
-app.include_router(vault_chat_router)
+app.include_router(vault_router)
 
 ALLOWED_ORIGINS = [
     origin.strip()
@@ -87,7 +87,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 
-    sensitive_prefixes = ("/api/auth", "/api/admin", "/api/system", "/api/migration", "/api/accounting", "/api/social", "/api/vault-chat")
+    sensitive_prefixes = ("/api/auth", "/api/admin", "/api/system", "/api/migration", "/api/accounting", "/api/social", "/api/vault")
     if any(request.url.path.startswith(p) for p in sensitive_prefixes):
         response.headers["Cache-Control"] = "no-store"
 
@@ -404,10 +404,10 @@ def init_db():
             "/social"
         ),
         (
-            "Team Secret Chat Room",
-            "RAM-only ephemeral team chat sandbox for sharing passwords and secrets with an hourly rotating access passcode managed from the Admin Portal, masked secret messages, and auto-expiring TTLs.",
+            "Team Password Vault",
+            "AES-256-GCM encrypted company password and account vault protected by an hourly rotating access passcode managed from the Admin Portal, with masked reveal, one-click copy, and a built-in strong password generator.",
             "/projects/vault-chat-hero.jpg",
-            "/vault-chat"
+            "/vault"
         ),
         (
             "Interactive Developer Resume",

@@ -47,6 +47,7 @@ services:
     restart: always
     environment:
       - JWT_SECRET=${JWT_SECRET}
+      - VAULT_ENCRYPTION_KEY=${VAULT_ENCRYPTION_KEY}
     ports:
       - "8100:8100"
     volumes:
