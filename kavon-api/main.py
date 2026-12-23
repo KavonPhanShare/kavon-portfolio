@@ -83,7 +83,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 
-    sensitive_prefixes = ("/api/auth", "/api/admin", "/api/system", "/api/migration")
+    sensitive_prefixes = ("/api/auth", "/api/admin", "/api/system", "/api/migration", "/api/accounting")
     if any(request.url.path.startswith(p) for p in sensitive_prefixes):
         response.headers["Cache-Control"] = "no-store"
 
@@ -873,7 +873,7 @@ def get_accounting_summary():
 
 
 @app.get("/api/accounting/invoices")
-def get_accounting_invoices():
+def get_accounting_invoices(current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM accounting_invoices ORDER BY id DESC")
@@ -883,7 +883,7 @@ def get_accounting_invoices():
 
 
 @app.post("/api/accounting/invoices")
-def save_accounting_invoice(inv: AccountingInvoiceCreate):
+def save_accounting_invoice(inv: AccountingInvoiceCreate, current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT id FROM accounting_invoices WHERE invoice_number = ?", (inv.invoice_number,))
@@ -920,7 +920,7 @@ def save_accounting_invoice(inv: AccountingInvoiceCreate):
 
 
 @app.delete("/api/accounting/invoices/{invoice_number}")
-def delete_accounting_invoice(invoice_number: str):
+def delete_accounting_invoice(invoice_number: str, current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM accounting_invoices WHERE invoice_number = ?", (invoice_number,))
@@ -930,7 +930,7 @@ def delete_accounting_invoice(invoice_number: str):
 
 
 @app.get("/api/accounting/profile")
-def get_accounting_profile():
+def get_accounting_profile(current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT * FROM accounting_profiles ORDER BY id DESC LIMIT 1")
@@ -981,7 +981,7 @@ def get_accounting_profile():
 
 
 @app.post("/api/accounting/profile")
-def update_accounting_profile(p: AccountingProfileUpdate):
+def update_accounting_profile(p: AccountingProfileUpdate, current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM accounting_profiles")
@@ -1033,7 +1033,7 @@ def create_conveyancing_consultation(c: ConveyancingConsultationCreate):
 
 
 @app.get("/api/accounting/clients")
-def get_accounting_clients():
+def get_accounting_clients(current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("SELECT client_id as id, client_id, name, company, email, phone, address, tax_id as taxId FROM accounting_clients ORDER BY id DESC")
@@ -1043,7 +1043,7 @@ def get_accounting_clients():
 
 
 @app.post("/api/accounting/clients")
-def save_accounting_client(c: AccountingClientCreate):
+def save_accounting_client(c: AccountingClientCreate, current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     c_id = c.client_id or f"client-{int(time.time() * 1000)}"
@@ -1087,7 +1087,7 @@ def save_accounting_client(c: AccountingClientCreate):
 
 
 @app.delete("/api/accounting/clients/{client_id}")
-def delete_accounting_client(client_id: str):
+def delete_accounting_client(client_id: str, current_user: dict = Depends(verify_auth_token)):
     conn = get_db()
     cursor = conn.cursor()
     cursor.execute("DELETE FROM accounting_clients WHERE client_id = ? OR id = ?", (client_id, client_id))

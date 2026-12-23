@@ -128,13 +128,26 @@ export default function AccountingPage() {
 
   const getApiOrigin = () => (typeof window !== 'undefined' ? window.location.origin : 'http://kavon-api:8100');
 
+  const getCsrfToken = (): string => {
+    if (typeof document === 'undefined') return '';
+    const cookies = document.cookie.split('; ');
+    for (const name of ['__Host-kavon_csrf', 'kavon_csrf']) {
+      const match = cookies.find((c) => c.startsWith(`${name}=`));
+      if (match) return decodeURIComponent(match.split('=').slice(1).join('='));
+    }
+    return '';
+  };
+
   const fetchApiData = async () => {
     try {
       const origin = getApiOrigin();
-      const pRes = await fetch(`${origin}/api/accounting/profile`);
-      if (pRes.ok) {
-        const pData = await pRes.json();
-        setProfile((prev) => ({ ...prev, ...pData }));
+      const meRes = await fetch(`${origin}/api/auth/me`, { credentials: 'include' });
+      if (meRes.ok) {
+        const pRes = await fetch(`${origin}/api/accounting/profile`, { credentials: 'include' });
+        if (pRes.ok) {
+          const pData = await pRes.json();
+          setProfile((prev) => ({ ...prev, ...pData }));
+        }
       }
       const tRes = await fetch(`${origin}/api/finance/transactions`);
       if (tRes.ok) {
@@ -159,9 +172,13 @@ export default function AccountingPage() {
 
     try {
       const origin = getApiOrigin();
-      await fetch(`${origin}/api/accounting/profile`, {
+      const csrf = getCsrfToken();
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (csrf) headers['X-CSRF-Token'] = csrf;
+      const res = await fetch(`${origin}/api/accounting/profile`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           name: updated.name,
           company: updated.company || '',
@@ -175,7 +192,11 @@ export default function AccountingPage() {
           payment_link: updated.paymentLink || ''
         })
       });
-      showToast('Profile & bank details saved to database.');
+      if (res.ok) {
+        showToast('Profile & bank details saved to database.');
+      } else {
+        showToast('Profile saved privately in browser storage.');
+      }
     } catch (e) {
       showToast('Profile saved to local storage.');
     }

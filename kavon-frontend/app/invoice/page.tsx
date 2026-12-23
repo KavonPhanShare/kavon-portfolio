@@ -38,7 +38,12 @@ import {
   Tag,
   Timer,
   Layers,
-  CalendarDays
+  CalendarDays,
+  Lock,
+  LogOut,
+  RotateCcw,
+  Database,
+  X
 } from 'lucide-react';
 
 // --- TYPES ---
@@ -113,26 +118,32 @@ export interface Invoice {
   updatedAt: string;
 }
 
-// Default Kavon details
+// Neutral sample defaults for public Guest Sandbox visitors (Admin loads private profile from SQLite)
 const DEFAULT_BUSINESS_PROFILE: BusinessProfile = {
-  name: 'Kavon A. Campbell',
-  title: 'Full Stack Developer & Systems Engineer',
-  company: 'Kavon Campbell Engineering',
-  email: 'kavonxcampbell@gmail.com',
-  phone: '(876) 374-0515',
-  address: 'Spanish Town, St. Catherine, Jamaica',
-  taxId: 'TRN-284-918-341',
-  website: 'https://kavoncampbell.dev',
+  name: 'Alex Rivera',
+  title: 'Independent Software Consultant',
+  company: 'Rivera Digital Studio',
+  email: 'billing@riverastudio.example',
+  phone: '(555) 014-8920',
+  address: '100 Innovation Way, Suite 210',
+  taxId: 'TAX-00-1234567',
+  website: 'https://riverastudio.example',
   defaultHourlyRate: 75,
   enableDefaultDeposit: false,
   defaultDepositAmount: 0,
-  bankName: 'National Commercial Bank (NCB)',
-  accountName: 'Kavon Campbell',
-  accountNumber: '402-991-8842',
-  routingNumber: 'NCBJJMKN',
-  swiftBic: 'NCBJJMKNXXX',
-  paymentLink: 'https://paypal.me/kavoncampbell',
+  bankName: 'First Demo Bank',
+  accountName: 'Rivera Digital Studio LLC',
+  accountNumber: '000-000-0000',
+  routingNumber: '021000021',
+  swiftBic: 'DEMOXXXX',
+  paymentLink: 'https://pay.riverastudio.example',
   notesDefault: 'Payment is due within the terms specified on this invoice. Late payments may accrue a 2% monthly service fee. Thank you for your business!',
+};
+
+const GUEST_STORAGE_KEYS = {
+  profile: 'guest_invoice_business_profile',
+  clients: 'guest_invoice_saved_clients',
+  invoices: 'guest_invoice_list',
 };
 
 export const generatePaymentInstructions = (profile: BusinessProfile): string => {
@@ -239,6 +250,30 @@ const getApiBaseUrl = () => {
   return 'http://kavon-api:8100';
 };
 
+const getCsrfToken = (): string => {
+  if (typeof document === 'undefined') return '';
+  const cookies = document.cookie.split('; ');
+  for (const name of ['__Host-kavon_csrf', 'kavon_csrf']) {
+    const match = cookies.find((c) => c.startsWith(`${name}=`));
+    if (match) return decodeURIComponent(match.split('=').slice(1).join('='));
+  }
+  return '';
+};
+
+const authFetch = (url: string, init: RequestInit = {}) => {
+  const method = (init.method || 'GET').toUpperCase();
+  const headers = new Headers(init.headers || {});
+  if (['POST', 'PUT', 'DELETE', 'PATCH'].includes(method)) {
+    const csrf = getCsrfToken();
+    if (csrf) headers.set('X-CSRF-Token', csrf);
+  }
+  return fetch(url, {
+    ...init,
+    credentials: 'include',
+    headers,
+  });
+};
+
 export default function InvoicePage() {
   const compId = useId();
 
@@ -258,6 +293,15 @@ export default function InvoicePage() {
   const [copiedEmail, setCopiedEmail] = useState(false);
   const [notification, setNotification] = useState<{ msg: string; type: 'success' | 'info' } | null>(null);
   const [isGeneratingPdf, setIsGeneratingPdf] = useState(false);
+
+  // Hybrid Workspace State: 'guest' (isolated browser sandbox) vs 'admin' (authenticated SQLite cloud sync)
+  const [workspaceMode, setWorkspaceMode] = useState<'guest' | 'admin'>('guest');
+  const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
+  const [showResetDemoModal, setShowResetDemoModal] = useState(false);
+  const [adminUsername, setAdminUsername] = useState('admin');
+  const [adminPassword, setAdminPassword] = useState('');
+  const [adminLoginError, setAdminLoginError] = useState('');
+  const [isLoggingInAdmin, setIsLoggingInAdmin] = useState(false);
 
   // Quick Timesheet Logger State
   const [timesheetTask, setTimesheetTask] = useState('Full-Stack Software Engineering & Feature Implementation');
@@ -317,56 +361,81 @@ export default function InvoicePage() {
     };
   });
 
-  // Hydrate from localStorage on initial load
-  useEffect(() => {
+  const hydrateGuestSandbox = () => {
+    let loadedProfile = DEFAULT_BUSINESS_PROFILE;
+    let loadedClients = [INITIAL_CLIENT];
+    let loadedInvoices: Invoice[] = [];
     try {
-      const storedProfile = localStorage.getItem('kc_business_profile');
+      const storedProfile = localStorage.getItem(GUEST_STORAGE_KEYS.profile);
       if (storedProfile) {
-        const parsed: BusinessProfile = JSON.parse(storedProfile);
-        setBusinessProfile(parsed);
-        // Automatically sync initial working invoice sender & payment instructions with user's saved profile bank details
-        setCurrentInvoice((prev) => ({
-          ...prev,
-          sender: { ...parsed },
-          paymentInstructions: generatePaymentInstructions(parsed),
-        }));
+        loadedProfile = JSON.parse(storedProfile);
       }
-
-      const storedClients = localStorage.getItem('kc_saved_clients');
+      const storedClients = localStorage.getItem(GUEST_STORAGE_KEYS.clients);
       if (storedClients) {
         const parsedClients = JSON.parse(storedClients);
         if (Array.isArray(parsedClients) && parsedClients.length > 0) {
-          setSavedClients(parsedClients);
+          loadedClients = parsedClients;
         }
       }
-
-      const storedInvoices = localStorage.getItem('kc_invoices');
+      const storedInvoices = localStorage.getItem(GUEST_STORAGE_KEYS.invoices);
       if (storedInvoices) {
         const parsedInvoices = JSON.parse(storedInvoices);
-        if (Array.isArray(parsedInvoices) && parsedInvoices.length > 0) {
-          setInvoices(parsedInvoices);
+        if (Array.isArray(parsedInvoices)) {
+          loadedInvoices = parsedInvoices;
         }
       }
-    } catch (e) {
-      // safe fallback
+    } catch {
+      // safe fallback to defaults
     }
 
-    // Fetch persistent data from SQLite backend database
-    fetchClientsFromDb();
-    fetchBackendProfileAndInvoices();
+    setBusinessProfile(loadedProfile);
+    setSavedClients(loadedClients);
+    setInvoices(loadedInvoices);
+    setCurrentInvoice((prev) => ({
+      ...prev,
+      sender: { ...loadedProfile },
+      paymentInstructions: generatePaymentInstructions(loadedProfile),
+    }));
+  };
+
+  // Detect Admin session on mount; otherwise run completely isolated Guest Browser Sandbox
+  useEffect(() => {
+    const initWorkspace = async () => {
+      try {
+        const meRes = await authFetch(`${getApiBaseUrl()}/api/auth/me`);
+        if (meRes.ok) {
+          setWorkspaceMode('admin');
+          await Promise.all([fetchClientsFromDb(), fetchBackendProfileAndInvoices()]);
+          return;
+        }
+      } catch {
+        // Fall through to Guest Sandbox mode
+      }
+      setWorkspaceMode('guest');
+      hydrateGuestSandbox();
+    };
+    initWorkspace();
   }, []);
 
   const fetchBackendProfileAndInvoices = async () => {
     try {
-      const pRes = await fetch(`${getApiBaseUrl()}/api/accounting/profile`);
+      let resolvedProfile = DEFAULT_BUSINESS_PROFILE;
+      const pRes = await authFetch(`${getApiBaseUrl()}/api/accounting/profile`);
       if (pRes.ok) {
         const pData = await pRes.json();
-        setBusinessProfile((prev) => ({ ...prev, ...pData }));
+        resolvedProfile = { ...DEFAULT_BUSINESS_PROFILE, ...pData };
+        setBusinessProfile(resolvedProfile);
+        setCurrentInvoice((prev) => ({
+          ...prev,
+          sender: { ...resolvedProfile },
+          paymentInstructions: generatePaymentInstructions(resolvedProfile),
+          notes: resolvedProfile.notesDefault || prev.notes,
+        }));
       }
-      const iRes = await fetch(`${getApiBaseUrl()}/api/accounting/invoices`);
+      const iRes = await authFetch(`${getApiBaseUrl()}/api/accounting/invoices`);
       if (iRes.ok) {
         const iData = await iRes.json();
-        if (Array.isArray(iData) && iData.length > 0) {
+        if (Array.isArray(iData)) {
           const mapped: Invoice[] = iData.map((inv: any) => ({
             id: `inv-${inv.id || inv.invoice_number}`,
             invoiceNumber: inv.invoice_number,
@@ -384,47 +453,96 @@ export default function InvoicePage() {
               phone: '',
               address: ''
             },
-            sender: businessProfile,
+            sender: resolvedProfile,
             items: JSON.parse(inv.items_json || '[]'),
             discountType: 'percent',
             discountValue: 0,
             taxRate: 0,
             depositAmount: 0,
-            notes: inv.notes || businessProfile.notesDefault,
-            paymentInstructions: inv.payment_instructions || generatePaymentInstructions(businessProfile),
+            notes: inv.notes || resolvedProfile.notesDefault,
+            paymentInstructions: inv.payment_instructions || generatePaymentInstructions(resolvedProfile),
             createdAt: inv.created_at || new Date().toISOString(),
             updatedAt: new Date().toISOString()
           }));
           setInvoices(mapped);
-          try {
-            localStorage.setItem('kc_invoices', JSON.stringify(mapped));
-          } catch (e) {}
         }
       }
-    } catch (e) {}
+    } catch {}
   };
 
   const fetchClientsFromDb = async () => {
     try {
-      const res = await fetch(`${getApiBaseUrl()}/api/accounting/clients`);
+      const res = await authFetch(`${getApiBaseUrl()}/api/accounting/clients`);
       if (res.ok) {
         const data = await res.json();
-        if (Array.isArray(data) && data.length > 0) {
-          setSavedClients(data);
-          try {
-            localStorage.setItem('kc_saved_clients', JSON.stringify(data));
-          } catch (e) {}
+        if (Array.isArray(data)) {
+          setSavedClients(data.length > 0 ? data : [INITIAL_CLIENT]);
         }
       }
-    } catch (e) {}
+    } catch {}
   };
 
-  // Save to localStorage & SQLite database whenever business profile changes
+  const handleAdminLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAdminLoginError('');
+    setIsLoggingInAdmin(true);
+    try {
+      const res = await authFetch(`${getApiBaseUrl()}/api/auth/login`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ username: adminUsername, password: adminPassword }),
+      });
+      const data = await res.json();
+      if (res.ok && data.status === 'success') {
+        setAdminPassword('');
+        setShowAdminLoginModal(false);
+        setWorkspaceMode('admin');
+        await Promise.all([fetchClientsFromDb(), fetchBackendProfileAndInvoices()]);
+        showToast('Signed in — Admin DB Cloud Sync active!', 'success');
+      } else {
+        setAdminLoginError(data.detail || 'Invalid username or password.');
+      }
+    } catch {
+      setAdminLoginError('Could not reach authentication server.');
+    } finally {
+      setIsLoggingInAdmin(false);
+    }
+  };
+
+  const handleAdminLogout = async () => {
+    try {
+      await authFetch(`${getApiBaseUrl()}/api/auth/logout`, { method: 'POST' });
+    } catch {}
+    setWorkspaceMode('guest');
+    window.location.href = '/invoice';
+  };
+
+  const handleResetGuestSandbox = () => {
+    try {
+      localStorage.removeItem(GUEST_STORAGE_KEYS.profile);
+      localStorage.removeItem(GUEST_STORAGE_KEYS.clients);
+      localStorage.removeItem(GUEST_STORAGE_KEYS.invoices);
+    } catch {}
+    setBusinessProfile(DEFAULT_BUSINESS_PROFILE);
+    setSavedClients([INITIAL_CLIENT]);
+    setInvoices([]);
+    setCurrentInvoice((prev) => ({
+      ...prev,
+      id: `inv-${Date.now()}`,
+      invoiceNumber: 'INV-2026-001',
+      status: 'draft',
+      client: INITIAL_CLIENT,
+      sender: DEFAULT_BUSINESS_PROFILE,
+      notes: DEFAULT_BUSINESS_PROFILE.notesDefault,
+      paymentInstructions: generatePaymentInstructions(DEFAULT_BUSINESS_PROFILE),
+    }));
+    setShowResetDemoModal(false);
+    showToast('Browser sandbox reset to default sample data', 'info');
+  };
+
+  // Save business profile: SQLite for Admin, browser localStorage for Guest Sandbox
   const handleSaveBusinessProfile = async (profile: BusinessProfile) => {
     setBusinessProfile(profile);
-    try {
-      localStorage.setItem('kc_business_profile', JSON.stringify(profile));
-    } catch (e) {}
 
     // Automatically update current working invoice with new profile bank details
     setCurrentInvoice((prev) => ({
@@ -434,32 +552,43 @@ export default function InvoicePage() {
       notes: prev.notes === DEFAULT_BUSINESS_PROFILE.notesDefault ? (profile.notesDefault || prev.notes) : prev.notes,
     }));
 
-    try {
-      await fetch(`${getApiBaseUrl()}/api/accounting/profile`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          name: profile.name,
-          title: profile.title || '',
-          company: profile.company || '',
-          email: profile.email || '',
-          phone: profile.phone || '',
-          address: profile.address || '',
-          bank_name: profile.bankName || '',
-          account_name: profile.accountName || '',
-          account_number: profile.accountNumber || '',
-          routing_number: profile.routingNumber || '',
-          swift_bic: profile.swiftBic || '',
-          payment_link: profile.paymentLink || '',
-          default_hourly_rate: profile.defaultHourlyRate || 75.0,
-          enable_default_deposit: !!profile.enableDefaultDeposit,
-          default_deposit_amount: profile.defaultDepositAmount || 0.0,
-          notes_default: profile.notesDefault || ''
-        })
-      });
-      showToast('Business profile saved to database!', 'success');
-    } catch (e) {
-      showToast('Business profile saved locally', 'info');
+    if (workspaceMode === 'admin') {
+      try {
+        const res = await authFetch(`${getApiBaseUrl()}/api/accounting/profile`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            name: profile.name,
+            title: profile.title || '',
+            company: profile.company || '',
+            email: profile.email || '',
+            phone: profile.phone || '',
+            address: profile.address || '',
+            bank_name: profile.bankName || '',
+            account_name: profile.accountName || '',
+            account_number: profile.accountNumber || '',
+            routing_number: profile.routingNumber || '',
+            swift_bic: profile.swiftBic || '',
+            payment_link: profile.paymentLink || '',
+            default_hourly_rate: profile.defaultHourlyRate || 75.0,
+            enable_default_deposit: !!profile.enableDefaultDeposit,
+            default_deposit_amount: profile.defaultDepositAmount || 0.0,
+            notes_default: profile.notesDefault || ''
+          })
+        });
+        if (res.ok) {
+          showToast('Business profile saved to server database!', 'success');
+        } else {
+          showToast('Session expired — please sign in again to save to database.', 'info');
+        }
+      } catch {
+        showToast('Failed to reach database server.', 'info');
+      }
+    } else {
+      try {
+        localStorage.setItem(GUEST_STORAGE_KEYS.profile, JSON.stringify(profile));
+      } catch {}
+      showToast('Business profile saved privately in your browser!', 'success');
     }
 
     setShowSettingsModal(false);
@@ -656,7 +785,7 @@ export default function InvoicePage() {
       id: currentInvoice.client.id || `client-${Date.now()}`
     };
 
-    // 1. Update local state & localStorage
+    // 1. Update local state (and localStorage only in Guest Sandbox mode)
     const existingIndex = savedClients.findIndex(
       (c) => c.id === clientToSave.id || (c.email && c.email === clientToSave.email)
     );
@@ -668,50 +797,57 @@ export default function InvoicePage() {
       updated = [...savedClients, { ...clientToSave }];
     }
     setSavedClients(updated);
-    try {
-      localStorage.setItem('kc_saved_clients', JSON.stringify(updated));
-    } catch (e) {}
 
-    // 2. Persist to SQLite Database via API
-    try {
-      const res = await fetch(`${getApiBaseUrl()}/api/accounting/clients`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          client_id: clientToSave.id,
-          name: clientToSave.name,
-          company: clientToSave.company || '',
-          email: clientToSave.email || '',
-          phone: clientToSave.phone || '',
-          address: clientToSave.address || '',
-          tax_id: clientToSave.taxId || ''
-        })
-      });
-      if (res.ok) {
-        showToast(`Saved ${clientToSave.name} to database!`, 'success');
-        fetchClientsFromDb();
-      } else {
-        showToast('Client saved to address book', 'success');
+    if (workspaceMode === 'admin') {
+      try {
+        const res = await authFetch(`${getApiBaseUrl()}/api/accounting/clients`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            client_id: clientToSave.id,
+            name: clientToSave.name,
+            company: clientToSave.company || '',
+            email: clientToSave.email || '',
+            phone: clientToSave.phone || '',
+            address: clientToSave.address || '',
+            tax_id: clientToSave.taxId || ''
+          })
+        });
+        if (res.ok) {
+          showToast(`Saved ${clientToSave.name} to server database!`, 'success');
+          fetchClientsFromDb();
+        } else {
+          showToast('Session expired — sign in again to save client.', 'info');
+        }
+      } catch {
+        showToast('Could not reach database server.', 'info');
       }
-    } catch (err) {
-      showToast('Client saved to address book', 'success');
+    } else {
+      try {
+        localStorage.setItem(GUEST_STORAGE_KEYS.clients, JSON.stringify(updated));
+      } catch {}
+      showToast(`Saved ${clientToSave.name} privately in your browser`, 'success');
     }
   };
 
   const handleDeleteClient = async (clientId: string) => {
     const updated = savedClients.filter((c) => c.id !== clientId);
     setSavedClients(updated);
-    try {
-      localStorage.setItem('kc_saved_clients', JSON.stringify(updated));
-    } catch (e) {}
 
-    try {
-      await fetch(`${getApiBaseUrl()}/api/accounting/clients/${clientId}`, {
-        method: 'DELETE'
-      });
-      showToast('Client removed from address book', 'info');
-    } catch (err) {
-      showToast('Client removed from address book', 'info');
+    if (workspaceMode === 'admin') {
+      try {
+        await authFetch(`${getApiBaseUrl()}/api/accounting/clients/${encodeURIComponent(clientId)}`, {
+          method: 'DELETE'
+        });
+        showToast('Client removed from server database', 'info');
+      } catch {
+        showToast('Failed to delete client on server', 'info');
+      }
+    } else {
+      try {
+        localStorage.setItem(GUEST_STORAGE_KEYS.clients, JSON.stringify(updated));
+      } catch {}
+      showToast('Client removed from your browser address book', 'info');
     }
   };
 
@@ -735,35 +871,45 @@ export default function InvoicePage() {
       } else {
         updated = [toSave, ...prev];
       }
-      try {
-        localStorage.setItem('kc_invoices', JSON.stringify(updated));
-      } catch (e) {}
+      if (workspaceMode === 'guest') {
+        try {
+          localStorage.setItem(GUEST_STORAGE_KEYS.invoices, JSON.stringify(updated));
+        } catch {}
+      }
       return updated;
     });
 
-    try {
-      const calc = calculateFinancials(toSave);
-      await fetch(`${getApiBaseUrl()}/api/accounting/invoices`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          invoice_number: toSave.invoiceNumber,
-          status: toSave.status,
-          issue_date: toSave.issueDate,
-          due_date: toSave.dueDate,
-          client_name: toSave.client.name || 'Client',
-          client_company: toSave.client.company || '',
-          client_email: toSave.client.email || '',
-          currency: toSave.currency || 'USD',
-          total_amount: calc.totalAmount,
-          balance_due: calc.balanceDue,
-          payment_instructions: toSave.paymentInstructions || '',
-          items_json: JSON.stringify(toSave.items || [])
-        })
-      });
-      showToast(`Invoice ${toSave.invoiceNumber} saved to database!`, 'success');
-    } catch (err) {
-      showToast(`Invoice ${toSave.invoiceNumber} saved locally!`, 'success');
+    if (workspaceMode === 'admin') {
+      try {
+        const calc = calculateFinancials(toSave);
+        const res = await authFetch(`${getApiBaseUrl()}/api/accounting/invoices`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            invoice_number: toSave.invoiceNumber,
+            status: toSave.status,
+            issue_date: toSave.issueDate,
+            due_date: toSave.dueDate,
+            client_name: toSave.client.name || 'Client',
+            client_company: toSave.client.company || '',
+            client_email: toSave.client.email || '',
+            currency: toSave.currency || 'USD',
+            total_amount: calc.totalAmount,
+            balance_due: calc.balanceDue,
+            payment_instructions: toSave.paymentInstructions || '',
+            items_json: JSON.stringify(toSave.items || [])
+          })
+        });
+        if (res.ok) {
+          showToast(`Invoice ${toSave.invoiceNumber} saved to server database!`, 'success');
+        } else {
+          showToast('Session expired — sign in again to sync invoice.', 'info');
+        }
+      } catch {
+        showToast('Could not reach database server.', 'info');
+      }
+    } else {
+      showToast(`Invoice ${toSave.invoiceNumber} saved privately in your browser!`, 'success');
     }
   };
 
@@ -998,23 +1144,35 @@ Email: ${myEmail} | Phone: ${myPhone}`;
     setCurrentInvoice(dup);
     setInvoices((prev) => {
       const updated = [dup, ...prev];
-      try {
-        localStorage.setItem('kc_invoices', JSON.stringify(updated));
-      } catch (e) {}
+      if (workspaceMode === 'guest') {
+        try {
+          localStorage.setItem(GUEST_STORAGE_KEYS.invoices, JSON.stringify(updated));
+        } catch {}
+      }
       return updated;
     });
     setActiveTab('editor');
     showToast(`Duplicated to ${dup.invoiceNumber}`, 'success');
   };
 
-  const handleDeleteInvoice = (id: string) => {
+  const handleDeleteInvoice = async (id: string) => {
+    const target = invoices.find((i) => i.id === id);
     setInvoices((prev) => {
       const updated = prev.filter((i) => i.id !== id);
-      try {
-        localStorage.setItem('kc_invoices', JSON.stringify(updated));
-      } catch (e) {}
+      if (workspaceMode === 'guest') {
+        try {
+          localStorage.setItem(GUEST_STORAGE_KEYS.invoices, JSON.stringify(updated));
+        } catch {}
+      }
       return updated;
     });
+    if (workspaceMode === 'admin' && target?.invoiceNumber) {
+      try {
+        await authFetch(`${getApiBaseUrl()}/api/accounting/invoices/${encodeURIComponent(target.invoiceNumber)}`, {
+          method: 'DELETE',
+        });
+      } catch {}
+    }
     showToast('Invoice deleted', 'info');
   };
 
@@ -1049,15 +1207,21 @@ Email: ${myEmail} | Phone: ${myPhone}`;
         const parsed = JSON.parse(event.target?.result as string);
         if (parsed.invoices && Array.isArray(parsed.invoices)) {
           setInvoices(parsed.invoices);
-          localStorage.setItem('kc_invoices', JSON.stringify(parsed.invoices));
+          if (workspaceMode === 'guest') {
+            localStorage.setItem(GUEST_STORAGE_KEYS.invoices, JSON.stringify(parsed.invoices));
+          }
         }
         if (parsed.savedClients && Array.isArray(parsed.savedClients)) {
           setSavedClients(parsed.savedClients);
-          localStorage.setItem('kc_saved_clients', JSON.stringify(parsed.savedClients));
+          if (workspaceMode === 'guest') {
+            localStorage.setItem(GUEST_STORAGE_KEYS.clients, JSON.stringify(parsed.savedClients));
+          }
         }
         if (parsed.businessProfile) {
           setBusinessProfile(parsed.businessProfile);
-          localStorage.setItem('kc_business_profile', JSON.stringify(parsed.businessProfile));
+          if (workspaceMode === 'guest') {
+            localStorage.setItem(GUEST_STORAGE_KEYS.profile, JSON.stringify(parsed.businessProfile));
+          }
         }
         showToast('Data imported successfully!', 'success');
       } catch (err) {
@@ -1405,7 +1569,49 @@ Email: ${myEmail} | Phone: ${myPhone}`;
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {workspaceMode === 'admin' ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-[#198754] text-white rounded">
+                  <Database className="w-3.5 h-3.5" />
+                  Admin DB Sync
+                </span>
+                <button
+                  type="button"
+                  onClick={handleAdminLogout}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded transition-colors cursor-pointer"
+                  title="Sign out of Admin DB Sync"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Sign Out</span>
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowResetDemoModal(true)}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded transition-colors cursor-pointer"
+                  title="Reset your browser sandbox to sample data"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Reset Sandbox</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAdminLoginError('');
+                    setShowAdminLoginModal(true);
+                  }}
+                  className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded transition-colors cursor-pointer"
+                  title="Sign in as Admin to sync with server database"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  <span className="hidden sm:inline">Admin Sync</span>
+                </button>
+              </>
+            )}
+
             <button
               onClick={() => setShowSettingsModal(true)}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded transition-colors cursor-pointer"
@@ -1428,6 +1634,26 @@ Email: ${myEmail} | Phone: ${myPhone}`;
 
       {/* --- MAIN WORKSPACE --- */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Workspace Storage Mode Banner (no-print) */}
+        {workspaceMode === 'admin' ? (
+          <div className="no-print rounded border border-[#badbcc] bg-[#d1e7dd] text-[#0f5132] px-4 py-2.5 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Database className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>Admin Cloud Sync Active:</strong> Your business profile, clients, and invoices are privately synced with your server database.
+              </span>
+            </div>
+          </div>
+        ) : (
+          <div className="no-print rounded border border-[#b6effb] bg-[#cff4fc] text-[#055160] px-4 py-2.5 text-xs sm:text-sm flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Lock className="w-4 h-4 shrink-0" />
+              <span>
+                <strong>Private Browser Sandbox:</strong> Create, print, and export real PDF invoices freely — all data stays privately in your own browser and is never shared with other visitors.
+              </span>
+            </div>
+          </div>
+        )}
         {/* --- METRICS BAR (no-print) --- */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4 no-print">
           <div className="p-4 rounded-md bg-white border border-[#dee2e6] shadow-xs">
@@ -3281,6 +3507,122 @@ Email: ${myEmail} | Phone: ${myPhone}`;
                 >
                   {copiedEmail ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   {copiedEmail ? 'Copied!' : 'Copy Subject & Body'}
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* --- ADMIN CLOUD SYNC LOGIN MODAL --- */}
+      {showAdminLoginModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print">
+          <div className="w-full max-w-md bg-white border border-[#dee2e6] rounded-md shadow-lg overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#0d6efd]" />
+                <h2 className="text-sm font-semibold text-[#212529]">Admin Cloud Sync Sign-In</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowAdminLoginModal(false)}
+                className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <form onSubmit={handleAdminLogin} className="p-5 space-y-4">
+              <p className="text-xs text-[#6c757d]">
+                Sign in with your administrator account to load and persist your private business profile, clients, and invoices from the server database.
+              </p>
+
+              {adminLoginError && (
+                <div className="rounded border border-[#f5c2c7] bg-[#f8d7da] text-[#842029] px-3 py-2 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{adminLoginError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#495057] mb-1">Username</label>
+                <input
+                  type="text"
+                  required
+                  value={adminUsername}
+                  onChange={(e) => setAdminUsername(e.target.value)}
+                  className="w-full bg-white border border-[#ced4da] rounded px-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25"
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#495057] mb-1">Password</label>
+                <input
+                  type="password"
+                  required
+                  value={adminPassword}
+                  onChange={(e) => setAdminPassword(e.target.value)}
+                  placeholder="Enter admin password"
+                  className="w-full bg-white border border-[#ced4da] rounded px-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25"
+                />
+              </div>
+
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#dee2e6]">
+                <button
+                  type="button"
+                  onClick={() => setShowAdminLoginModal(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-[#212529] bg-white hover:bg-[#e9ecef] border border-[#ced4da] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isLoggingInAdmin}
+                  className="px-4 py-1.5 text-xs font-medium text-white bg-[#0d6efd] hover:bg-[#0b5ed7] disabled:opacity-60 rounded cursor-pointer"
+                >
+                  {isLoggingInAdmin ? 'Signing in...' : 'Sign In & Sync'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* --- RESET GUEST SANDBOX MODAL --- */}
+      {showResetDemoModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 no-print">
+          <div className="w-full max-w-md bg-white border border-[#dee2e6] rounded-md shadow-lg overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-[#dc3545]" />
+                <h2 className="text-sm font-semibold text-[#212529]">Reset Browser Sandbox?</h2>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowResetDemoModal(false)}
+                className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-sm text-[#495057]">
+                This will clear the invoices, clients, and business profile saved in your browser and restore the default sample data.
+              </p>
+              <div className="flex items-center justify-end gap-2 pt-2 border-t border-[#dee2e6]">
+                <button
+                  type="button"
+                  onClick={() => setShowResetDemoModal(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-[#212529] bg-white hover:bg-[#e9ecef] border border-[#ced4da] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetGuestSandbox}
+                  className="px-4 py-1.5 text-xs font-medium text-white bg-[#dc3545] hover:bg-[#bb2d3b] rounded cursor-pointer"
+                >
+                  Reset Sandbox
                 </button>
               </div>
             </div>

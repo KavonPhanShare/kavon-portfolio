@@ -43,7 +43,7 @@ const CURRENCY_SYMBOLS: Record<string, string> = {
   CAD: 'CAD $'
 };
 
-const CALENDLY_URL = 'https://calendly.com/campbell-law-jamaica/conveyancing-consultation';
+const CALENDLY_URL = 'https://calendly.com/sterling-reid-chambers/conveyancing-consultation';
 
 export default function ConveyancingPage() {
   const [consultationTab, setConsultationTab] = useState<'calendly' | 'form'>('calendly');
@@ -189,7 +189,7 @@ export default function ConveyancingPage() {
             <span className="text-white/30">|</span>
             <div className="flex items-center gap-2">
               <Scale className="w-4 h-4 text-[#ffc107]" />
-              <span className="text-base font-semibold text-white">Campbell &amp; Associates</span>
+              <span className="text-base font-semibold text-white">Sterling &amp; Reid Chambers</span>
             </div>
           </div>
 
@@ -303,12 +303,12 @@ export default function ConveyancingPage() {
               <div className="bg-white border border-[#dee2e6] rounded-md overflow-hidden shadow-xs">
                 <img
                   src="/projects/attorney-portrait.jpg"
-                  alt="K. Campbell, Attorney-at-Law, Conveyancing Counsel in Jamaica"
+                  alt="N. Sterling, Attorney-at-Law, Conveyancing Counsel in Jamaica"
                   className="w-full h-80 object-cover object-top"
                 />
                 <div className="p-4 bg-[#f8f9fa] border-t border-[#dee2e6]">
                   <div className="text-xs font-semibold uppercase text-[#198754]">Principal Attorney-at-Law</div>
-                  <div className="text-lg font-semibold text-[#212529]">K. Campbell, LL.B (Hons), L.E.C.</div>
+                  <div className="text-lg font-semibold text-[#212529]">N. Sterling, LL.B (Hons), L.E.C.</div>
                   <div className="text-xs text-[#6c757d] mt-0.5">
                     Admitted to the Bar of Jamaica &middot; Norman Manley Law School
                   </div>
@@ -1009,7 +1009,7 @@ export default function ConveyancingPage() {
                         <input
                           type="text"
                           required
-                          placeholder="e.g. Althea Campbell"
+                          placeholder="e.g. Marcia Bennett"
                           value={formData.fullName}
                           onChange={(e) => setFormData({ ...formData, fullName: e.target.value })}
                           className={inputClass}
@@ -1162,7 +1162,7 @@ export default function ConveyancingPage() {
             </div>
 
             <div className="px-5 py-3 bg-[#f8f9fa] border-t border-[#dee2e6] flex justify-between items-center">
-              <span className="text-xs text-[#6c757d]">Campbell &amp; Associates Practice Guide</span>
+              <span className="text-xs text-[#6c757d]">Sterling &amp; Reid Chambers Practice Guide</span>
               <button
                 onClick={() => setShowChecklistModal(false)}
                 className="px-3.5 py-1.5 rounded bg-[#0d6efd] hover:bg-[#0b5ed7] text-white text-xs font-medium cursor-pointer"
@@ -1179,9 +1179,9 @@ export default function ConveyancingPage() {
         <div className="max-w-7xl mx-auto px-4 sm:px-6 py-8">
           <div className="grid grid-cols-1 md:grid-cols-3 gap-6 pb-6 border-b border-[#dee2e6]">
             <div>
-              <div className="font-semibold text-[#212529] text-sm mb-2">Campbell &amp; Associates</div>
+              <div className="font-semibold text-[#212529] text-sm mb-2">Sterling &amp; Reid Chambers</div>
               <p className="leading-relaxed">
-                Legal chambers specializing in Jamaican conveyancing, Torrens title due diligence, Strata law, and Diaspora real estate representation.
+                Fictional legal chambers demonstration specializing in Jamaican conveyancing, Torrens title due diligence, Strata law, and Diaspora real estate representation.
               </p>
             </div>
             <div>
@@ -1191,15 +1191,15 @@ export default function ConveyancingPage() {
             </div>
             <div>
               <div className="font-semibold text-[#212529] text-sm mb-2">Portfolio Showcase</div>
-              <p>Demonstration project hosted on Kavon Campbell&apos;s Raspberry Pi homelab.</p>
+              <p>Interactive legal calculator &amp; conveyancing workflow demonstration (sample firm &amp; figures for illustration only).</p>
               <Link href="/" className="inline-flex items-center gap-1 text-[#0d6efd] hover:underline mt-2">
                 <HomeIcon className="w-3.5 h-3.5" /> Return to Portfolio
               </Link>
             </div>
           </div>
           <div className="pt-4 flex flex-wrap justify-between gap-2">
-            <span>&copy; 2026 Campbell &amp; Associates Legal Chambers.</span>
-            <span>ARM64 Homelab &middot; Kavon Campbell</span>
+            <span>&copy; 2026 Sterling &amp; Reid Legal Chambers (Demo).</span>
+            <span>Jamaican Conveyancing Showcase</span>
           </div>
         </div>
       </footer>
