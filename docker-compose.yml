@@ -26,16 +26,15 @@ services:
     networks:
       - portfolio-network
 
-  # --- FRONTEND (The UI) ---
+  # --- FRONTEND (The UI - Production Build) ---
   kavon-web:
     build:
       context: ./kavon-frontend
-      dockerfile: Dockerfile.dev
+      dockerfile: Dockerfile
     container_name: kavon-web
     restart: always
-    volumes:
-      - ./kavon-frontend:/app
-      - /app/node_modules
+    environment:
+      - NODE_ENV=production
     networks:
       - portfolio-network
 

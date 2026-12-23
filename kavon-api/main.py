@@ -44,8 +44,10 @@ app = FastAPI(
 
 from migration_router import router as migration_router
 from construction_router import router as construction_router
+from social_router import router as social_router
 app.include_router(migration_router)
 app.include_router(construction_router)
+app.include_router(social_router)
 
 ALLOWED_ORIGINS = [
     origin.strip()
@@ -83,7 +85,7 @@ async def security_and_rate_limit_middleware(request: Request, call_next):
     response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
     response.headers["Permissions-Policy"] = "camera=(), microphone=(), geolocation=()"
 
-    sensitive_prefixes = ("/api/auth", "/api/admin", "/api/system", "/api/migration", "/api/accounting")
+    sensitive_prefixes = ("/api/auth", "/api/admin", "/api/system", "/api/migration", "/api/accounting", "/api/social")
     if any(request.url.path.startswith(p) for p in sensitive_prefixes):
         response.headers["Cache-Control"] = "no-store"
 
@@ -392,6 +394,12 @@ def init_db():
             "Material inventory tracker, Bill of Materials (BOM) builder for construction assemblies, automated project cost quotation engine, and atomic stock deduction upon order fulfillment.",
             "/projects/construction-hero.jpg",
             "/construction"
+        ),
+        (
+            "LiteSocial — Bare-Bones Social Platform",
+            "Lightweight social network with user profiles, friends & public feeds, friend requests, online/offline presence, and persistent direct messaging that queues messages for offline friends.",
+            "/projects/social-hero.jpg",
+            "/social"
         ),
         (
             "Interactive Developer Resume",

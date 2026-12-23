@@ -37,6 +37,15 @@ import {
   User,
   LogOut
 } from 'lucide-react';
+import {
+  GUEST_MIGRATION_STORAGE_KEYS,
+  SandboxDataset,
+  SandboxExportFile,
+  buildCsvString,
+  buildTargetDdlScript,
+  getDefaultSandboxDataset,
+  parseBrowserCsvToSandboxDataset,
+} from './sandbox';
 
 interface ColumnAST {
   name: string;
@@ -265,12 +274,19 @@ const DB_ENGINES = [
 ];
 
 export default function UniversalMigrationPage() {
-  const [isAuthenticated, setIsAuthenticated] = useState(false);
-  const [isCheckingAuth, setIsCheckingAuth] = useState(true);
-  const [usernameInput, setUsernameInput] = useState('');
+  // Hybrid Workspace State: 'guest' (100% browser sandbox) vs 'admin' (live server migration engine)
+  const [workspaceMode, setWorkspaceMode] = useState<'guest' | 'admin'>('guest');
+  const [showAdminLoginModal, setShowAdminLoginModal] = useState(false);
+  const [showResetSandboxModal, setShowResetSandboxModal] = useState(false);
+  const [usernameInput, setUsernameInput] = useState('admin');
   const [passwordInput, setPasswordInput] = useState('');
   const [loginError, setLoginError] = useState('');
   const [isSubmittingLogin, setIsSubmittingLogin] = useState(false);
+
+  // Guest Sandbox client-side dataset & exports
+  const [sandboxCsvDataset, setSandboxCsvDataset] = useState<SandboxDataset | null>(null);
+  const [sandboxExports, setSandboxExports] = useState<SandboxExportFile[]>([]);
+  const sandboxCancelRef = useRef(false);
 
   const [currentStep, setCurrentStep] = useState<1 | 2 | 3 | 4>(1);
   const [statusBanner, setStatusBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
@@ -305,29 +321,46 @@ export default function UniversalMigrationPage() {
   const [selectedTargetProfileId, setSelectedTargetProfileId] = useState('');
   const [availableExports, setAvailableExports] = useState<{ filename: string; size_bytes: number; modified_at: string; download_url: string }[]>([]);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined') {
-      const raw = localStorage.getItem('saved_db_connections');
-      if (raw) {
-        try {
-          setSavedProfiles(JSON.parse(raw));
-        } catch (e) {}
-      }
+  const loadGuestStorage = () => {
+    if (typeof window === 'undefined') return;
+    try {
+      const rawProfiles = localStorage.getItem(GUEST_MIGRATION_STORAGE_KEYS.profiles);
+      setSavedProfiles(rawProfiles ? JSON.parse(rawProfiles) : []);
+    } catch {
+      setSavedProfiles([]);
     }
-    const verifySession = async () => {
+    try {
+      const rawJobs = localStorage.getItem(GUEST_MIGRATION_STORAGE_KEYS.jobs);
+      setRecentJobs(rawJobs ? JSON.parse(rawJobs) : []);
+    } catch {
+      setRecentJobs([]);
+    }
+  };
+
+  useEffect(() => {
+    const initWorkspace = async () => {
       try {
         const res = await authFetch(`${getApiBaseUrl()}/api/auth/me`);
         if (res.ok) {
-          setIsAuthenticated(true);
-          fetchRecentJobs();
+          setWorkspaceMode('admin');
+          if (typeof window !== 'undefined') {
+            try {
+              const raw = localStorage.getItem('saved_db_connections');
+              setSavedProfiles(raw ? JSON.parse(raw) : []);
+            } catch {
+              setSavedProfiles([]);
+            }
+          }
+          await Promise.all([fetchRecentJobs(true), fetchExportedFiles(true)]);
+          return;
         }
       } catch {
-        // Not authenticated
-      } finally {
-        setIsCheckingAuth(false);
+        // Fall through to Guest Sandbox mode
       }
+      setWorkspaceMode('guest');
+      loadGuestStorage();
     };
-    verifySession();
+    initWorkspace();
   }, []);
 
   const handleMigrationLogin = async (e: React.FormEvent) => {
@@ -343,8 +376,25 @@ export default function UniversalMigrationPage() {
       const data = await res.json();
       if (res.ok && data.status === 'success') {
         setPasswordInput('');
-        setIsAuthenticated(true);
-        fetchRecentJobs();
+        setShowAdminLoginModal(false);
+        setWorkspaceMode('admin');
+        setSandboxExports([]);
+        setSandboxCsvDataset(null);
+        setSchemaAST(null);
+        setPreviewData([]);
+        setActiveJobId(null);
+        setJobProgress(null);
+        setCurrentStep(1);
+        if (typeof window !== 'undefined') {
+          try {
+            const raw = localStorage.getItem('saved_db_connections');
+            setSavedProfiles(raw ? JSON.parse(raw) : []);
+          } catch {
+            setSavedProfiles([]);
+          }
+        }
+        await Promise.all([fetchRecentJobs(true), fetchExportedFiles(true)]);
+        showBanner('Signed in — Admin Live Migration Engine active.');
       } else {
         setLoginError(data.detail || 'Invalid username or password.');
       }
@@ -359,11 +409,45 @@ export default function UniversalMigrationPage() {
     try {
       await authFetch(`${getApiBaseUrl()}/api/auth/logout`, { method: 'POST' });
     } catch {}
-    setIsAuthenticated(false);
+    setWorkspaceMode('guest');
+    setRecentJobs([]);
+    setAvailableExports([]);
     window.location.href = '/migration';
   };
 
-  const fetchRecentJobs = async () => {
+  const handleResetGuestSandbox = () => {
+    sandboxCancelRef.current = true;
+    try {
+      localStorage.removeItem(GUEST_MIGRATION_STORAGE_KEYS.profiles);
+      localStorage.removeItem(GUEST_MIGRATION_STORAGE_KEYS.jobs);
+    } catch {}
+    setSavedProfiles([]);
+    setRecentJobs([]);
+    setSandboxCsvDataset(null);
+    setSandboxExports([]);
+    setSchemaAST(null);
+    setPreviewData([]);
+    setActiveJobId(null);
+    setJobProgress(null);
+    setSourceTestResult(null);
+    setTargetTestResult(null);
+    setCurrentStep(1);
+    setShowResetSandboxModal(false);
+    showBanner('Private browser sandbox reset to clean sample state.');
+  };
+
+  const fetchRecentJobs = async (forceAdmin = false) => {
+    if (!forceAdmin && workspaceMode !== 'admin') {
+      if (typeof window !== 'undefined') {
+        try {
+          const raw = localStorage.getItem(GUEST_MIGRATION_STORAGE_KEYS.jobs);
+          setRecentJobs(raw ? JSON.parse(raw) : []);
+        } catch {
+          setRecentJobs([]);
+        }
+      }
+      return;
+    }
     try {
       const res = await authFetch(`${getApiBaseUrl()}/api/migration/jobs`);
       if (res.ok) {
@@ -385,7 +469,8 @@ export default function UniversalMigrationPage() {
     const updated = [newProfile, ...savedProfiles];
     setSavedProfiles(updated);
     if (typeof window !== 'undefined') {
-      localStorage.setItem('saved_db_connections', JSON.stringify(updated));
+      const key = workspaceMode === 'admin' ? 'saved_db_connections' : GUEST_MIGRATION_STORAGE_KEYS.profiles;
+      localStorage.setItem(key, JSON.stringify(updated));
     }
     setProfileNameInput('');
     setSavingTarget(null);
@@ -398,12 +483,16 @@ export default function UniversalMigrationPage() {
     if (selectedSourceProfileId === id) setSelectedSourceProfileId('');
     if (selectedTargetProfileId === id) setSelectedTargetProfileId('');
     if (typeof window !== 'undefined') {
-      localStorage.setItem('saved_db_connections', JSON.stringify(updated));
+      const key = workspaceMode === 'admin' ? 'saved_db_connections' : GUEST_MIGRATION_STORAGE_KEYS.profiles;
+      localStorage.setItem(key, JSON.stringify(updated));
     }
     showBanner('Removed saved connection profile.');
   };
 
-  const fetchExportedFiles = async () => {
+  const fetchExportedFiles = async (forceAdmin = false) => {
+    if (!forceAdmin && workspaceMode !== 'admin') {
+      return;
+    }
     try {
       const res = await authFetch(`${getApiBaseUrl()}/api/migration/exports`);
       if (res.ok) {
@@ -416,6 +505,10 @@ export default function UniversalMigrationPage() {
   const handleDeleteExport = async (filename: string, e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    if (workspaceMode !== 'admin') {
+      setSandboxExports(prev => prev.filter(f => f.filename !== filename));
+      return;
+    }
     try {
       await authFetch(`${getApiBaseUrl()}/api/migration/exports/${encodeURIComponent(filename)}`, { method: 'DELETE' });
       fetchExportedFiles();
@@ -423,10 +516,24 @@ export default function UniversalMigrationPage() {
   };
 
   const handleClearAllExports = async () => {
+    if (workspaceMode !== 'admin') {
+      setSandboxExports([]);
+      return;
+    }
     try {
       await authFetch(`${getApiBaseUrl()}/api/migration/exports`, { method: 'DELETE' });
       fetchExportedFiles();
     } catch (err) {}
+  };
+
+  const triggerBrowserFileDownload = (file: SandboxExportFile) => {
+    const blob = new Blob([file.content], { type: file.mime_type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = file.filename;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   // Connection Test States
@@ -456,16 +563,16 @@ export default function UniversalMigrationPage() {
   const logTerminalRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (currentStep === 4 || jobProgress?.status === 'completed') {
+    if (workspaceMode === 'admin' && (currentStep === 4 || jobProgress?.status === 'completed')) {
       fetchExportedFiles();
       fetchRecentJobs();
     }
-  }, [currentStep, jobProgress?.status]);
+  }, [workspaceMode, currentStep, jobProgress?.status]);
 
-  // Poll Active Migration Job
+  // Poll Active Migration Job (Admin live engine only; Guest Sandbox updates locally)
   useEffect(() => {
     let interval: NodeJS.Timeout | undefined;
-    if (activeJobId && currentStep === 4) {
+    if (workspaceMode === 'admin' && activeJobId && currentStep === 4) {
       const poll = async () => {
         try {
           const res = await authFetch(`${getApiBaseUrl()}/api/migration/jobs/${activeJobId}`);
@@ -579,16 +686,16 @@ export default function UniversalMigrationPage() {
     } else {
       setSourceConfig({
         engine_type: 'sqlite',
-        sqlite_file_path: 'projects.db',
-        database: 'projects.db'
+        sqlite_file_path: 'sample_store.db',
+        database: 'sample_store.db'
       });
       setTargetConfig({
         engine_type: 'postgresql',
-        host: 'kavon-postgres',
+        host: workspaceMode === 'admin' ? 'kavon-postgres' : 'postgres.demo.local',
         port: 5432,
-        user: 'kavon',
-        password: 'postgrespassword',
-        database: 'your_db_name',
+        user: workspaceMode === 'admin' ? 'kavon' : 'demo_user',
+        password: '',
+        database: workspaceMode === 'admin' ? 'your_db_name' : 'analytics_warehouse',
         schema: 'public'
       });
     }
@@ -600,6 +707,23 @@ export default function UniversalMigrationPage() {
 
     setUploadingCsv(true);
     try {
+      if (workspaceMode !== 'admin') {
+        const parsedDataset = await parseBrowserCsvToSandboxDataset(file);
+        setSandboxCsvDataset(parsedDataset);
+        setSourceConfig({
+          ...sourceConfig,
+          engine_type: 'csv',
+          database: file.name,
+          sqlite_file_path: file.name,
+        });
+        setSourceTestResult({
+          success: true,
+          message: `Parsed '${file.name}' locally in browser (${parsedDataset.tables[0].estimated_row_count} rows, ${parsedDataset.tables[0].columns.length} cols)`,
+        });
+        showBanner(`Loaded '${file.name}' in your private browser sandbox. Ready to inspect schema.`);
+        return;
+      }
+
       const formData = new FormData();
       formData.append('file', file);
 
@@ -622,7 +746,7 @@ export default function UniversalMigrationPage() {
         showBanner(data.detail || data.message || 'CSV upload failed.', 'error');
       }
     } catch (err: any) {
-      showBanner('Failed to upload CSV file: ' + (err.message || 'Unknown error'), 'error');
+      showBanner('Failed to process CSV file: ' + (err.message || 'Unknown error'), 'error');
     } finally {
       setUploadingCsv(false);
     }
@@ -637,6 +761,18 @@ export default function UniversalMigrationPage() {
       const config = isSource ? { ...sourceConfig } : { ...targetConfig };
       if (config.host && (config.host.startsWith('http://') || config.host.startsWith('https://'))) {
         config.host = config.host.replace(/^https?:\/\//i, '');
+      }
+
+      if (workspaceMode !== 'admin') {
+        await new Promise((r) => setTimeout(r, 350));
+        const engineLabel = DB_ENGINES.find((e) => e.id === config.engine_type)?.name || config.engine_type.toUpperCase();
+        const simRes = {
+          success: true,
+          message: `Sandbox ${engineLabel} driver ready (simulated locally in browser — no external network call made).`,
+        };
+        if (isSource) setSourceTestResult(simRes);
+        else setTargetTestResult(simRes);
+        return;
       }
 
       const res = await authFetch(`${getApiBaseUrl()}/api/migration/test-connection`, {
@@ -660,6 +796,25 @@ export default function UniversalMigrationPage() {
   const handleInspectSchema = async () => {
     setInspectingSchema(true);
     try {
+      if (workspaceMode !== 'admin') {
+        await new Promise((r) => setTimeout(r, 300));
+        const dataset =
+          sourceConfig.engine_type === 'csv' && sandboxCsvDataset
+            ? sandboxCsvDataset
+            : getDefaultSandboxDataset(sourceConfig.engine_type);
+        const schema: SchemaAST = {
+          database_name: sourceConfig.database || sourceConfig.sqlite_file_path || `sandbox_${sourceConfig.engine_type}`,
+          engine_type: sourceConfig.engine_type,
+          schemas: Array.from(new Set(dataset.tables.map((t) => t.schema_name || 'public'))),
+          tables: dataset.tables,
+        };
+        setSchemaAST(schema);
+        setSelectedTables(schema.tables.map((t) => t.name));
+        setTableASTOverrides(JSON.parse(JSON.stringify(schema.tables)));
+        setCurrentStep(2);
+        return;
+      }
+
       const res = await authFetch(`${getApiBaseUrl()}/api/migration/inspect-schema`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -684,6 +839,38 @@ export default function UniversalMigrationPage() {
   const handleFetchPreview = async () => {
     setPreviewingTransform(true);
     try {
+      if (workspaceMode !== 'admin') {
+        await new Promise((r) => setTimeout(r, 250));
+        const dataset =
+          sourceConfig.engine_type === 'csv' && sandboxCsvDataset
+            ? sandboxCsvDataset
+            : getDefaultSandboxDataset(sourceConfig.engine_type);
+        const tablesToPreview = (schemaAST?.tables || dataset.tables).filter((t) =>
+          selectedTables.includes(t.name)
+        );
+        const previews: PreviewTable[] = tablesToPreview.map((tbl) => ({
+          table_name: tbl.name,
+          schema_name: tbl.schema_name,
+          estimated_row_count: tbl.estimated_row_count,
+          columns: tbl.columns.map((c) => ({
+            name: c.name,
+            canonical_type: c.data_type,
+            source_raw_type: c.original_type,
+            target_mapped_type: computeTargetDdlType(targetConfig.engine_type, c.data_type, c),
+            length: c.length,
+            precision: c.precision,
+            scale: c.scale,
+            nullable: c.nullable,
+            primary_key: c.primary_key,
+          })),
+          sample_rows: (dataset.rowsByTable[tbl.name] || []).slice(0, 5),
+        }));
+        setPreviewData(previews);
+        setTableASTOverrides(JSON.parse(JSON.stringify(tablesToPreview)));
+        setCurrentStep(3);
+        return;
+      }
+
       const res = await authFetch(`${getApiBaseUrl()}/api/migration/preview-transformation`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -761,10 +948,165 @@ export default function UniversalMigrationPage() {
     );
   };
 
+  const runSandboxMigration = async (selectedOverrides: TableAST[]) => {
+    sandboxCancelRef.current = false;
+    const jobId = `sandbox_${Date.now().toString(36)}`;
+    const startTs = Date.now();
+    const totalRows = selectedOverrides.reduce((acc, t) => acc + (t.estimated_row_count || 0), 0);
+    const dataset =
+      sourceConfig.engine_type === 'csv' && sandboxCsvDataset
+        ? sandboxCsvDataset
+        : getDefaultSandboxDataset(sourceConfig.engine_type);
+
+    const initialStatuses: Record<string, TableMigrationStatus> = {};
+    selectedOverrides.forEach((t) => {
+      initialStatuses[t.name] = {
+        table_name: t.name,
+        total_rows: t.estimated_row_count,
+        migrated_rows: 0,
+        status: 'pending',
+      };
+    });
+
+    const makeProgress = (
+      status: JobProgress['status'],
+      completedTables: number,
+      migratedRows: number,
+      tableStatuses: Record<string, TableMigrationStatus>,
+      logs: string[],
+      artifacts: string[] = []
+    ): JobProgress => {
+      const elapsed = Math.max(0.1, (Date.now() - startTs) / 1000);
+      const pct = totalRows > 0 ? Math.min(100, Math.round((migratedRows / totalRows) * 100)) : status === 'completed' ? 100 : 0;
+      return {
+        job_id: jobId,
+        source_engine: sourceConfig.engine_type,
+        target_engine: targetConfig.engine_type,
+        status,
+        total_tables: selectedOverrides.length,
+        completed_tables: completedTables,
+        failed_tables: 0,
+        total_rows: totalRows,
+        migrated_rows: migratedRows,
+        progress_percentage: pct,
+        rows_per_second: Math.round(migratedRows / elapsed),
+        elapsed_seconds: Number(elapsed.toFixed(1)),
+        table_statuses: { ...tableStatuses },
+        logs: [...logs],
+        created_at: new Date(startTs).toISOString(),
+        target_artifacts: artifacts,
+      };
+    };
+
+    const logs: string[] = [
+      `[${new Date().toLocaleTimeString()}] [SANDBOX] Initialized private browser job ${jobId}`,
+      `[${new Date().toLocaleTimeString()}] [AST] Translating ${selectedOverrides.length} table(s): ${sourceConfig.engine_type.toUpperCase()} -> ${targetConfig.engine_type.toUpperCase()}`,
+    ];
+
+    setActiveJobId(jobId);
+    setCurrentStep(4);
+    setJobProgress(makeProgress('extracting_schema', 0, 0, initialStatuses, logs));
+    await new Promise((r) => setTimeout(r, 350));
+
+    let completedTables = 0;
+    let migratedRows = 0;
+    const statuses = { ...initialStatuses };
+    const generatedFiles: SandboxExportFile[] = [];
+
+    for (const tbl of selectedOverrides) {
+      if (sandboxCancelRef.current) {
+        logs.push(`[${new Date().toLocaleTimeString()}] [CANCELLED] Sandbox migration cancelled by user.`);
+        const cancelled = makeProgress('cancelled', completedTables, migratedRows, statuses, logs);
+        setJobProgress(cancelled);
+        setRecentJobs((prev) => {
+          const next = [cancelled, ...prev.filter((j) => j.job_id !== jobId)].slice(0, 20);
+          try {
+            localStorage.setItem(GUEST_MIGRATION_STORAGE_KEYS.jobs, JSON.stringify(next));
+          } catch {}
+          return next;
+        });
+        return;
+      }
+
+      statuses[tbl.name] = { ...statuses[tbl.name], status: 'in_progress' };
+      logs.push(
+        `[${new Date().toLocaleTimeString()}] [DDL] ${dropExisting ? 'DROP & ' : ''}CREATE TABLE ${tbl.name} (${tbl.columns.length} cols, PK: ${tbl.primary_keys.join(', ') || 'none'})`
+      );
+      setJobProgress(makeProgress('creating_tables', completedTables, migratedRows, statuses, logs));
+      await new Promise((r) => setTimeout(r, 250));
+
+      const halfway = Math.floor(tbl.estimated_row_count / 2);
+      statuses[tbl.name] = { ...statuses[tbl.name], migrated_rows: halfway, status: 'in_progress' };
+      setJobProgress(makeProgress('migrating_data', completedTables, migratedRows + halfway, statuses, logs));
+      await new Promise((r) => setTimeout(r, 300));
+
+      migratedRows += tbl.estimated_row_count;
+      completedTables += 1;
+      statuses[tbl.name] = { ...statuses[tbl.name], migrated_rows: tbl.estimated_row_count, status: 'completed' };
+      logs.push(
+        `[${new Date().toLocaleTimeString()}] [OK] Streamed ${tbl.estimated_row_count.toLocaleString()} rows for '${tbl.name}' (batch_size=${batchSize})`
+      );
+
+      // Build real browser-downloadable CSV for this table
+      const colNames = tbl.columns.map((c) => c.name);
+      const sampleRows = dataset.rowsByTable[tbl.name] || [];
+      const csvText = buildCsvString(colNames, sampleRows);
+      generatedFiles.push({
+        filename: `${tbl.name}.csv`,
+        size_bytes: new Blob([csvText]).size,
+        modified_at: new Date().toISOString(),
+        download_url: '',
+        content: csvText,
+        mime_type: 'text/csv;charset=utf-8',
+      });
+
+      setJobProgress(makeProgress('migrating_data', completedTables, migratedRows, statuses, logs));
+    }
+
+    // Also generate a real downloadable DDL SQL script for the selected target engine
+    const ddlSql = buildTargetDdlScript(selectedOverrides, targetConfig.engine_type, computeTargetDdlType);
+    const ddlFilename = `schema_${targetConfig.engine_type}.sql`;
+    generatedFiles.push({
+      filename: ddlFilename,
+      size_bytes: new Blob([ddlSql]).size,
+      modified_at: new Date().toISOString(),
+      download_url: '',
+      content: ddlSql,
+      mime_type: 'application/sql;charset=utf-8',
+    });
+
+    logs.push(
+      `[${new Date().toLocaleTimeString()}] [DONE] Sandbox transfer completed (${migratedRows.toLocaleString()} rows across ${completedTables} tables). Download CSVs & ${ddlFilename} below.`
+    );
+    const completed = makeProgress(
+      'completed',
+      completedTables,
+      migratedRows,
+      statuses,
+      logs,
+      generatedFiles.map((f) => f.filename)
+    );
+    setSandboxExports(generatedFiles);
+    setJobProgress(completed);
+    setRecentJobs((prev) => {
+      const next = [completed, ...prev.filter((j) => j.job_id !== jobId)].slice(0, 20);
+      try {
+        localStorage.setItem(GUEST_MIGRATION_STORAGE_KEYS.jobs, JSON.stringify(next));
+      } catch {}
+      return next;
+    });
+  };
+
   const handleStartMigration = async () => {
     setIsStartingJob(true);
     try {
       const selectedOverrides = tableASTOverrides.filter(t => selectedTables.includes(t.name));
+      if (workspaceMode !== 'admin') {
+        setIsStartingJob(false);
+        await runSandboxMigration(selectedOverrides);
+        return;
+      }
+
       const res = await authFetch(`${getApiBaseUrl()}/api/migration/start`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -794,6 +1136,10 @@ export default function UniversalMigrationPage() {
 
   const handleCancelJob = async () => {
     if (!activeJobId) return;
+    if (workspaceMode !== 'admin') {
+      sandboxCancelRef.current = true;
+      return;
+    }
     try {
       await authFetch(`${getApiBaseUrl()}/api/migration/jobs/${activeJobId}/cancel`, { method: 'POST' });
     } catch (e) {}
@@ -815,94 +1161,6 @@ export default function UniversalMigrationPage() {
 
   const inputClass =
     'w-full bg-white border border-[#ced4da] rounded px-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25';
-
-  if (isCheckingAuth) {
-    return (
-      <div className="min-h-screen bg-[#f8f9fa] flex items-center justify-center text-sm text-[#6c757d]">
-        Checking admin session...
-      </div>
-    );
-  }
-
-  if (!isAuthenticated) {
-    return (
-      <div className="min-h-screen bg-[#f8f9fa] flex flex-col">
-        <nav className="bg-[#212529] text-white border-b border-[#343a40]">
-          <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 flex items-center justify-between">
-            <Link href="/" className="text-base font-semibold text-white inline-flex items-center gap-2">
-              <Database className="w-4 h-4 text-[#0dcaf0]" />
-              Universal Database Migration
-            </Link>
-            <Link href="/" className="text-sm text-white/80 hover:text-white inline-flex items-center gap-1.5">
-              <ArrowLeft className="w-4 h-4" /> Back to Portfolio
-            </Link>
-          </div>
-        </nav>
-
-        <div className="flex-1 flex items-center justify-center p-4">
-          <div className="w-full max-w-md bg-white border border-[#dee2e6] rounded-md shadow-xs overflow-hidden">
-            <div className="px-5 py-3.5 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center gap-2">
-              <Lock className="w-4 h-4 text-[#0d6efd]" />
-              <h1 className="text-base font-semibold text-[#212529]">Admin Sign-In Required</h1>
-            </div>
-
-            <div className="p-6 space-y-4">
-              <p className="text-sm text-[#6c757d]">
-                The Universal Database Migration Engine connects to live database servers and requires an authenticated admin session.
-              </p>
-
-              {loginError && (
-                <div className="rounded border border-[#f5c2c7] bg-[#f8d7da] text-[#842029] px-3.5 py-2.5 text-sm flex items-center gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0" />
-                  <span>{loginError}</span>
-                </div>
-              )}
-
-              <form onSubmit={handleMigrationLogin} className="space-y-4">
-                <div>
-                  <label className="block text-sm font-medium text-[#212529] mb-1">Username</label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-[#6c757d] absolute left-3 top-2.5" />
-                    <input
-                      type="text"
-                      required
-                      value={usernameInput}
-                      onChange={(e) => setUsernameInput(e.target.value)}
-                      placeholder="admin"
-                      className="w-full bg-white border border-[#ced4da] rounded pl-9 pr-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-sm font-medium text-[#212529] mb-1">Password</label>
-                  <div className="relative">
-                    <Lock className="w-4 h-4 text-[#6c757d] absolute left-3 top-2.5" />
-                    <input
-                      type="password"
-                      required
-                      value={passwordInput}
-                      onChange={(e) => setPasswordInput(e.target.value)}
-                      placeholder="Enter admin password"
-                      className="w-full bg-white border border-[#ced4da] rounded pl-9 pr-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25"
-                    />
-                  </div>
-                </div>
-
-                <button
-                  type="submit"
-                  disabled={isSubmittingLogin}
-                  className="w-full py-2 px-4 bg-[#0d6efd] hover:bg-[#0b5ed7] disabled:opacity-60 text-white text-sm font-medium rounded cursor-pointer"
-                >
-                  {isSubmittingLogin ? 'Signing in...' : 'Sign In'}
-                </button>
-              </form>
-            </div>
-          </div>
-        </div>
-      </div>
-    );
-  }
 
   return (
     <div className="min-h-screen bg-[#f8f9fa] text-[#212529] pb-16">
@@ -927,14 +1185,47 @@ export default function UniversalMigrationPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={handleMigrationLogout}
-              className="px-2.5 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded inline-flex items-center gap-1.5 cursor-pointer"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-              Sign Out
-            </button>
+            {workspaceMode === 'admin' ? (
+              <>
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-medium bg-[#198754] text-white rounded">
+                  <Server className="w-3.5 h-3.5" />
+                  Admin Live Engine
+                </span>
+                <button
+                  type="button"
+                  onClick={handleMigrationLogout}
+                  className="px-2.5 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded inline-flex items-center gap-1.5 cursor-pointer"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Sign Out
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setShowResetSandboxModal(true)}
+                  className="px-2.5 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Reset browser sandbox state"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span className="hidden md:inline">Reset Sandbox</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLoginError('');
+                    setShowAdminLoginModal(true);
+                  }}
+                  className="px-2.5 py-1.5 text-xs font-medium text-white/90 hover:text-white border border-white/25 rounded inline-flex items-center gap-1.5 cursor-pointer"
+                  title="Sign in as Admin to run live server database migrations"
+                >
+                  <Lock className="w-3.5 h-3.5" />
+                  Admin Live Engine
+                </button>
+              </>
+            )}
+
             <button
               type="button"
               onClick={() => {
@@ -958,8 +1249,8 @@ export default function UniversalMigrationPage() {
               className="bg-white text-[#212529] border border-[#ced4da] text-xs rounded px-2.5 py-1.5 focus:outline-none cursor-pointer"
             >
               <option value="" disabled>-- Load Migration Preset --</option>
-              <option value="sqlite-csv">SQLite (projects.db) &rarr; CSV Export</option>
-              <option value="sqlite-postgres">SQLite (projects.db) &rarr; PostgreSQL (Homelab)</option>
+              <option value="sqlite-csv">SQLite &rarr; CSV Export</option>
+              <option value="sqlite-postgres">SQLite &rarr; PostgreSQL</option>
               <option value="csv-sqlite">CSV File &rarr; SQLite Database</option>
               <option value="mssql-snowflake">SQL Server &rarr; Snowflake</option>
               <option value="mssql-mongo">SQL Server &rarr; MongoDB</option>
@@ -971,6 +1262,22 @@ export default function UniversalMigrationPage() {
 
       {/* Main Content */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 space-y-6">
+        {/* Hybrid Mode Banner */}
+        {workspaceMode === 'admin' ? (
+          <div className="rounded border border-[#badbcc] bg-[#d1e7dd] text-[#0f5132] px-4 py-2.5 text-xs sm:text-sm flex items-center gap-2">
+            <Server className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Admin Live Engine Active:</strong> Connected to your private server migration backend — transfers, schema inspections, and exports run on your server and are hidden from public visitors.
+            </span>
+          </div>
+        ) : (
+          <div className="rounded border border-[#b6effb] bg-[#cff4fc] text-[#055160] px-4 py-2.5 text-xs sm:text-sm flex items-center gap-2">
+            <Lock className="w-4 h-4 shrink-0" />
+            <span>
+              <strong>Private Browser Sandbox:</strong> Explore live cross-engine AST type translation, upload your own CSV, and simulate streaming transfers privately in your browser — server connections and Admin jobs remain completely isolated.
+            </span>
+          </div>
+        )}
         {/* Flash Status Alert */}
         {statusBanner && (
           <div
@@ -2278,25 +2585,31 @@ export default function UniversalMigrationPage() {
               </div>
             </div>
 
-            {/* Exported File Downloads (CSV and SQLite target outputs) */}
-            {(targetConfig.engine_type === 'csv' ||
-              sourceConfig.engine_type === 'csv' ||
-              targetConfig.engine_type === 'sqlite' ||
-              (jobProgress?.target_artifacts && jobProgress.target_artifacts.length > 0)) && (
+            {/* Exported File Downloads (Admin server exports OR Guest browser-generated CSV/SQL files) */}
+            {(workspaceMode === 'guest'
+              ? sandboxExports.length > 0
+              : targetConfig.engine_type === 'csv' ||
+                sourceConfig.engine_type === 'csv' ||
+                targetConfig.engine_type === 'sqlite' ||
+                (jobProgress?.target_artifacts && jobProgress.target_artifacts.length > 0)) && (
               <div className="bg-white border border-[#dee2e6] rounded-md shadow-xs overflow-hidden">
                 <div className="px-4 py-3 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between flex-wrap gap-3">
                   <div className="flex items-center gap-2">
                     <FileCode className="w-4 h-4 text-[#198754]" />
                     <div>
-                      <h4 className="font-semibold text-sm text-[#212529]">Exported Files &amp; Downloads</h4>
+                      <h4 className="font-semibold text-sm text-[#212529]">
+                        {workspaceMode === 'admin' ? 'Exported Files & Downloads' : 'Sandbox Generated Exports (Browser Local)'}
+                      </h4>
                       <p className="text-xs text-[#6c757d]">
-                        Download exported CSV tables, bulk ZIP archive, or generated SQLite database files.
+                        {workspaceMode === 'admin'
+                          ? 'Download exported CSV tables, bulk ZIP archive, or generated SQLite database files.'
+                          : 'Download your generated CSV tables and target-engine DDL SQL script directly from your browser.'}
                       </p>
                     </div>
                   </div>
 
                   <div className="flex items-center gap-2 flex-wrap">
-                    {availableExports.some(f => f.filename.toLowerCase().endsWith('.csv')) && (
+                    {workspaceMode === 'admin' && availableExports.some(f => f.filename.toLowerCase().endsWith('.csv')) && (
                       <a
                         href={`${getApiBaseUrl()}/api/migration/download-all-zip`}
                         target="_blank"
@@ -2306,7 +2619,7 @@ export default function UniversalMigrationPage() {
                         <Archive className="w-3.5 h-3.5" /> Download All CSVs (.ZIP)
                       </a>
                     )}
-                    {availableExports.length > 0 && (
+                    {(workspaceMode === 'admin' ? availableExports.length : sandboxExports.length) > 0 && (
                       <button
                         onClick={handleClearAllExports}
                         className="px-3 py-1.5 bg-white hover:bg-[#f8d7da] text-[#dc3545] border border-[#f5c2c7] text-xs font-medium rounded inline-flex items-center gap-1.5 cursor-pointer"
@@ -2314,49 +2627,98 @@ export default function UniversalMigrationPage() {
                         <Trash2 className="w-3.5 h-3.5" /> Clear Exports
                       </button>
                     )}
-                    <button
-                      onClick={fetchExportedFiles}
-                      className="px-3 py-1.5 bg-white hover:bg-[#e9ecef] text-[#212529] border border-[#ced4da] text-xs font-medium rounded inline-flex items-center gap-1.5 cursor-pointer"
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" /> Refresh
-                    </button>
+                    {workspaceMode === 'admin' && (
+                      <button
+                        onClick={() => fetchExportedFiles()}
+                        className="px-3 py-1.5 bg-white hover:bg-[#e9ecef] text-[#212529] border border-[#ced4da] text-xs font-medium rounded inline-flex items-center gap-1.5 cursor-pointer"
+                      >
+                        <RefreshCw className="w-3.5 h-3.5" /> Refresh
+                      </button>
+                    )}
                   </div>
                 </div>
 
                 <div className="p-4 grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-                  {availableExports.length > 0 ? (
-                    availableExports.map((file) => (
-                      <div
-                        key={file.filename}
-                        className="p-3 bg-[#f8f9fa] border border-[#dee2e6] rounded flex items-center justify-between gap-2"
-                      >
-                        <a
-                          href={`${getApiBaseUrl()}${file.download_url}`}
-                          target="_blank"
-                          download
-                          className="flex items-center gap-2 overflow-hidden flex-1"
+                  {workspaceMode === 'admin' ? (
+                    availableExports.length > 0 ? (
+                      availableExports.map((file) => (
+                        <div
+                          key={file.filename}
+                          className="p-3 bg-[#f8f9fa] border border-[#dee2e6] rounded flex items-center justify-between gap-2"
                         >
-                          {file.filename.toLowerCase().endsWith('.csv') ? (
-                            <FileSpreadsheet className="w-4 h-4 text-[#198754] shrink-0" />
-                          ) : (
-                            <Database className="w-4 h-4 text-[#0d6efd] shrink-0" />
-                          )}
-                          <div className="truncate">
-                            <div className="text-xs font-semibold text-[#212529] truncate">{file.filename}</div>
-                            <div className="text-[11px] text-[#6c757d]">{round(file.size_bytes / 1024)} KB</div>
-                          </div>
-                        </a>
-                        <div className="flex items-center gap-1">
                           <a
                             href={`${getApiBaseUrl()}${file.download_url}`}
                             target="_blank"
                             download
-                            className="p-1 text-[#0d6efd] hover:bg-[#e9ecef] rounded"
+                            className="flex items-center gap-2 overflow-hidden flex-1"
+                          >
+                            {file.filename.toLowerCase().endsWith('.csv') ? (
+                              <FileSpreadsheet className="w-4 h-4 text-[#198754] shrink-0" />
+                            ) : (
+                              <Database className="w-4 h-4 text-[#0d6efd] shrink-0" />
+                            )}
+                            <div className="truncate">
+                              <div className="text-xs font-semibold text-[#212529] truncate">{file.filename}</div>
+                              <div className="text-[11px] text-[#6c757d]">{round(file.size_bytes / 1024)} KB</div>
+                            </div>
+                          </a>
+                          <div className="flex items-center gap-1">
+                            <a
+                              href={`${getApiBaseUrl()}${file.download_url}`}
+                              target="_blank"
+                              download
+                              className="p-1 text-[#0d6efd] hover:bg-[#e9ecef] rounded"
+                              title="Download File"
+                            >
+                              <Download className="w-4 h-4" />
+                            </a>
+                            <button
+                              onClick={(e) => handleDeleteExport(file.filename, e)}
+                              className="p-1 text-[#dc3545] hover:bg-[#f8d7da] rounded cursor-pointer"
+                              title="Delete File"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))
+                    ) : (
+                      <div className="text-sm text-[#6c757d] italic">No exported files currently available.</div>
+                    )
+                  ) : (
+                    sandboxExports.map((file) => (
+                      <div
+                        key={file.filename}
+                        className="p-3 bg-[#f8f9fa] border border-[#dee2e6] rounded flex items-center justify-between gap-2"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => triggerBrowserFileDownload(file)}
+                          className="flex items-center gap-2 overflow-hidden flex-1 text-left cursor-pointer"
+                        >
+                          {file.filename.toLowerCase().endsWith('.csv') ? (
+                            <FileSpreadsheet className="w-4 h-4 text-[#198754] shrink-0" />
+                          ) : (
+                            <FileCode className="w-4 h-4 text-[#0d6efd] shrink-0" />
+                          )}
+                          <div className="truncate">
+                            <div className="text-xs font-semibold text-[#212529] truncate">{file.filename}</div>
+                            <div className="text-[11px] text-[#6c757d]">
+                              {Math.max(1, Math.ceil(file.size_bytes / 1024))} KB
+                            </div>
+                          </div>
+                        </button>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => triggerBrowserFileDownload(file)}
+                            className="p-1 text-[#0d6efd] hover:bg-[#e9ecef] rounded cursor-pointer"
                             title="Download File"
                           >
                             <Download className="w-4 h-4" />
-                          </a>
+                          </button>
                           <button
+                            type="button"
                             onClick={(e) => handleDeleteExport(file.filename, e)}
                             className="p-1 text-[#dc3545] hover:bg-[#f8d7da] rounded cursor-pointer"
                             title="Delete File"
@@ -2366,8 +2728,6 @@ export default function UniversalMigrationPage() {
                         </div>
                       </div>
                     ))
-                  ) : (
-                    <div className="text-sm text-[#6c757d] italic">No exported files currently available.</div>
                   )}
                 </div>
               </div>
@@ -2510,6 +2870,125 @@ export default function UniversalMigrationPage() {
               >
                 Close
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Admin Live Engine Sign-In Modal */}
+      {showAdminLoginModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-[#dee2e6] rounded-md shadow-lg overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#212529] flex items-center gap-2">
+                <Lock className="w-4 h-4 text-[#0d6efd]" /> Admin Live Engine Sign-In
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowAdminLoginModal(false)}
+                className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <form onSubmit={handleMigrationLogin} className="p-5 space-y-4">
+              <p className="text-xs text-[#6c757d]">
+                Sign in with your administrator account to unlock live server database transfers, job history, and server export files.
+              </p>
+
+              {loginError && (
+                <div className="rounded border border-[#f5c2c7] bg-[#f8d7da] text-[#842029] px-3 py-2 text-xs flex items-center gap-2">
+                  <AlertCircle className="w-4 h-4 shrink-0" />
+                  <span>{loginError}</span>
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-semibold text-[#495057] mb-1">Username</label>
+                <div className="relative">
+                  <User className="w-4 h-4 text-[#6c757d] absolute left-3 top-2" />
+                  <input
+                    type="text"
+                    required
+                    value={usernameInput}
+                    onChange={(e) => setUsernameInput(e.target.value)}
+                    className="w-full bg-white border border-[#ced4da] rounded pl-9 pr-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-semibold text-[#495057] mb-1">Password</label>
+                <div className="relative">
+                  <Lock className="w-4 h-4 text-[#6c757d] absolute left-3 top-2" />
+                  <input
+                    type="password"
+                    required
+                    value={passwordInput}
+                    onChange={(e) => setPasswordInput(e.target.value)}
+                    placeholder="Enter admin password"
+                    className="w-full bg-white border border-[#ced4da] rounded pl-9 pr-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25"
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#dee2e6]">
+                <button
+                  type="button"
+                  onClick={() => setShowAdminLoginModal(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-[#212529] bg-white hover:bg-[#e9ecef] border border-[#ced4da] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingLogin}
+                  className="px-4 py-1.5 text-xs font-medium bg-[#0d6efd] hover:bg-[#0b5ed7] disabled:opacity-60 text-white rounded cursor-pointer"
+                >
+                  {isSubmittingLogin ? 'Signing in...' : 'Sign In & Connect'}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Reset Guest Sandbox Confirmation Modal */}
+      {showResetSandboxModal && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="w-full max-w-md bg-white border border-[#dee2e6] rounded-md shadow-lg overflow-hidden">
+            <div className="px-5 py-3.5 bg-[#f8f9fa] border-b border-[#dee2e6] flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-[#212529] flex items-center gap-2">
+                <RotateCcw className="w-4 h-4 text-[#dc3545]" /> Reset Browser Sandbox?
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowResetSandboxModal(false)}
+                className="text-[#6c757d] hover:text-[#212529] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="p-5 space-y-4">
+              <p className="text-sm text-[#495057]">
+                This clears your browser-saved connection profiles, sandbox job history, and generated sandbox downloads.
+              </p>
+              <div className="flex justify-end gap-2 pt-2 border-t border-[#dee2e6]">
+                <button
+                  type="button"
+                  onClick={() => setShowResetSandboxModal(false)}
+                  className="px-3 py-1.5 text-xs font-medium text-[#212529] bg-white hover:bg-[#e9ecef] border border-[#ced4da] rounded cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleResetGuestSandbox}
+                  className="px-4 py-1.5 text-xs font-medium bg-[#dc3545] hover:bg-[#bb2d3b] text-white rounded cursor-pointer"
+                >
+                  Reset Sandbox
+                </button>
+              </div>
             </div>
           </div>
         </div>

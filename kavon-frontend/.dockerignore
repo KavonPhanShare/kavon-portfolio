@@ -2,6 +2,6 @@ node_modules
 .next
 out
 .git
-.gitignore
 .env*.local
-core
+*.tsbuildinfo
+npm-debug.log*

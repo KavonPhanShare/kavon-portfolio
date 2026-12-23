@@ -1,3 +1,5 @@
+export const dynamic = 'force-dynamic';
+
 export default async function Home() {
   // 1. Fetch Projects dynamically from backend API (managed via /admin)
   let projects: any[] = [];
