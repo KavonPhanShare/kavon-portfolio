@@ -19,7 +19,6 @@ import {
   ShieldCheck,
   AlertCircle,
   CheckCircle2,
-  User,
   LogOut,
   X,
   RefreshCw,
@@ -123,7 +122,6 @@ export default function VaultPage() {
   const [entries, setEntries] = useState<VaultEntry[]>([]);
 
   // Unlock gate state
-  const [displayNameInput, setDisplayNameInput] = useState('');
   const [passcodeInput, setPasscodeInput] = useState('');
   const [unlockError, setUnlockError] = useState('');
   const [unlocking, setUnlocking] = useState(false);
@@ -221,7 +219,6 @@ export default function VaultPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          display_name: displayNameInput.trim(),
           passcode: passcodeInput.trim(),
         }),
       });
@@ -395,7 +392,7 @@ export default function VaultPage() {
 
             <div className="p-6 space-y-4">
               <p className="text-sm text-[#6c757d]">
-                Enter your name and the current hourly access code from the Admin Portal to view, store, and manage shared company credentials.
+                Enter the current hourly access code from the Admin Portal to view, store, and manage shared company credentials.
               </p>
 
               {unlockError && (
@@ -407,29 +404,13 @@ export default function VaultPage() {
 
               <form onSubmit={handleUnlock} className="space-y-4">
                 <div>
-                  <label className="block text-xs font-semibold text-[#495057] mb-1">Your Name *</label>
-                  <div className="relative">
-                    <User className="w-4 h-4 text-[#6c757d] absolute left-3 top-2" />
-                    <input
-                      type="text"
-                      required
-                      minLength={2}
-                      maxLength={40}
-                      value={displayNameInput}
-                      onChange={(e) => setDisplayNameInput(e.target.value)}
-                      placeholder="e.g. Jordan (DevOps)"
-                      className="w-full bg-white border border-[#ced4da] rounded pl-9 pr-3 py-1.5 text-sm text-[#212529] focus:outline-none focus:border-[#86b7fe] focus:ring-2 focus:ring-[#0d6efd]/25"
-                    />
-                  </div>
-                </div>
-
-                <div>
                   <label className="block text-xs font-semibold text-[#495057] mb-1">Hourly Access Code *</label>
                   <div className="relative">
                     <KeyRound className="w-4 h-4 text-[#6c757d] absolute left-3 top-2" />
                     <input
                       type="text"
                       required
+                      autoFocus
                       autoComplete="off"
                       spellCheck={false}
                       value={passcodeInput}
@@ -489,7 +470,6 @@ export default function VaultPage() {
               <Clock className="w-3.5 h-3.5 text-[#ffc107]" />
               Rotates in {formatCountdown(secondsRemaining)}
             </span>
-            <span className="text-xs text-white/80 hidden md:inline">{member.display_name}</span>
             <button
               type="button"
               onClick={openAddModal}
@@ -718,10 +698,8 @@ export default function VaultPage() {
                   </div>
 
                   <div className="px-4 py-2 bg-[#f8f9fa] border-t border-[#dee2e6] text-[11px] text-[#6c757d] flex items-center justify-between gap-2">
-                    <span>
-                      Updated by <strong>{entry.updated_by || entry.created_by}</strong>
-                    </span>
-                    <span>{formatDate(entry.updated_at)}</span>
+                    <span>Encrypted (AES-256-GCM)</span>
+                    <span>Updated {formatDate(entry.updated_at)}</span>
                   </div>
                 </div>
               );

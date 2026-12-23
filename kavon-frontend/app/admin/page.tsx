@@ -514,7 +514,6 @@ export default function AdminPage() {
                 <div className="text-xs text-[#6c757d]">
                   Stored Credentials: <strong>{vaultStatus.entries_count}</strong> (AES-256-GCM encrypted)
                   {' '}&middot; Active Vault Sessions: <strong>{vaultStatus.active_members_count}</strong>
-                  {vaultStatus.active_members.length > 0 && ` (${vaultStatus.active_members.join(', ')})`}
                 </div>
               </div>
 

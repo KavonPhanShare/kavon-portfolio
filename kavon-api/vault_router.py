@@ -320,8 +320,8 @@ def _row_to_entry_dict(row: sqlite3.Row) -> dict:
 
 # --- PYDANTIC SCHEMAS ---
 class VaultUnlockRequest(BaseModel):
-    display_name: str
     passcode: str
+    display_name: Optional[str] = ""
 
 
 class VaultEntryCreate(BaseModel):
@@ -339,9 +339,7 @@ def unlock_vault(req: VaultUnlockRequest, request: Request, response: Response):
     _enforce_join_rate_limit(request)
     _prune_active_members()
 
-    display_name = (req.display_name or "").strip()
-    if len(display_name) < 2 or len(display_name) > 40:
-        raise HTTPException(status_code=400, detail="Your name must be between 2 and 40 characters.")
+    display_name = (req.display_name or "").strip()[:40] or "Team Member"
 
     submitted = _normalize_passcode(req.passcode)
     expected = _normalize_passcode(get_current_hourly_passcode())
